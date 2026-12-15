@@ -201,14 +201,25 @@ async function openApp(m, again) {
 let playing = null, url = '', lastSave = 0;
 // 영상 주소: 이 페이지의 서비스 워커가 저장 공간에서 필요한 부분만 꺼내 줌 (v/영상ID) → 큰 영상도 메모리를 적게 씀
 // 서비스 워커가 아직 준비되지 않았으면 예전 방식(파일 통째로)
+const BIG = 80 << 20;   // 이보다 큰 영상은 파일 통째로 재생하지 않음 (iPhone 메모리)
 const srcOf = async m => {
   if (navigator.serviceWorker && navigator.serviceWorker.controller) return 'v/' + encodeURIComponent(m.id);
+  if ((m.size || 0) > BIG) return '';
   const b = await DB.file(m.id).catch(() => null);
   return b ? URL.createObjectURL(new Blob([b], { type: mime(m) })) : '';
 };
+// 서비스 워커가 아직 이 페이지를 맡지 않았으면 한 번 새로고침 (처음 열었을 때만 생김)
+const needSw = async () => {
+  if (!navigator.serviceWorker) return alert('이 브라우저에서는 큰 영상을 여기서 볼 수 없습니다 → 길게 눌러 "다른 앱으로 열기"');
+  let tried = false;
+  try { tried = !!sessionStorage.getItem('kwSwReload'); sessionStorage.setItem('kwSwReload', '1'); } catch (e) {}
+  if (tried) return alert('영상 재생 준비가 되지 않았습니다. 이 페이지를 닫았다가 다시 열거나, 길게 눌러 "다른 앱으로 열기"를 쓰세요.');
+  await navigator.serviceWorker.ready;
+  location.reload();
+};
 async function play(m) {
   const src = await srcOf(m);
-  if (!src) return alert('파일이 없습니다');
+  if (!src) return (m.size || 0) > BIG ? needSw() : alert('파일이 없습니다');
   const v = $('video');
   if (url && url.startsWith('blob:')) URL.revokeObjectURL(url);
   url = src;
@@ -222,6 +233,18 @@ async function play(m) {
   }, { once: true });
   v.play().catch(() => {});
 }
+// 재생할 수 없을 때: 이유와 다른 방법 안내 (페이지가 멈추지 않게 영상을 내려놓음)
+$('video').addEventListener('error', () => {
+  const v = $('video'), m = playing;
+  if (!m || !v.getAttribute('src')) return;
+  const code = v.error ? v.error.code : 0;
+  v.removeAttribute('src'); v.load();
+  $('player').hidden = true; playing = null;
+  sheet('이 영상을 Safari에서 재생하지 못함', `오류 ${code} · ${m.name}`, [
+    { t: '📲 다른 앱으로 열기 (VLC 등)', fn: () => openApp(m) },
+    { t: '💾 파일 앱에 저장', fn: () => saveToFiles(m) }
+  ]);
+});
 const savePos = () => { if (playing) { const v = $('video'); playing.pos = v.ended ? 0 : v.currentTime; DB.put(playing).catch(() => {}); } };
 $('video').addEventListener('timeupdate', () => { if (Date.now() - lastSave > 5000) { lastSave = Date.now(); savePos(); } });
 $('video').addEventListener('pause', savePos);
@@ -298,6 +321,7 @@ async function makeThumb(m) {
   if (m.audio || m.thumb || m.thumbTried) return;
   m.thumbTried = true;
   await DB.put(m).catch(() => {});
+  if (!(navigator.serviceWorker && navigator.serviceWorker.controller)) return;   // 큰 파일 통째 읽기 방지: 서비스 워커로만
   const u = await srcOf(m);
   if (!u) return;
   {

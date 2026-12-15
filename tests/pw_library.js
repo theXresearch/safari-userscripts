@@ -96,6 +96,8 @@ const probe = f => {
   await lib.evaluate(() => [...document.querySelectorAll('#sheet .item')].find(b => /Safari에서 바로/.test(b.textContent)).click());
   await lib.waitForTimeout(600);
   const playing = await lib.evaluate(() => !document.getElementById('player').hidden && /^blob:|\/v\//.test(document.getElementById('video').src));
+  await lib.waitForTimeout(2500);
+  console.log('2 video state:', await lib.evaluate(() => { const v = document.getElementById('video'); return JSON.stringify({ rs: v.readyState, err: v.error && v.error.code, dur: Math.round(v.duration || 0), w: v.videoWidth }); }));
   await lib.evaluate(() => document.getElementById('pclose').click());
   await row(); await lib.waitForTimeout(500);
   const direct = await lib.evaluate(() => !document.getElementById('player').hidden && document.getElementById('sheetWrap').hidden);

@@ -1,5 +1,5 @@
 // 영상보기 페이지를 인터넷 없이도 열 수 있게 저장해 둠 (영상 파일은 페이지의 저장 공간에 따로 있음)
-const CACHE = 'kw-videos-v2';
+const CACHE = 'kw-videos-v3';
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(['./', './index.html'])).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 // ---- 영상 꺼내 주기: v/영상ID → 저장 공간(8MB 조각)에서 요청된 범위만 읽어 돌려줌 (재생·썸네일용) ----
@@ -23,7 +23,9 @@ async function serveVideo(id, req) {
   if (r) {
     if (r[1] === '') a = Math.max(0, size - (+r[2] || 0));
     else { a = +r[1]; if (r[2]) b = Math.min(+r[2], size - 1); }
-    if (r[1] !== '' && !r[2]) b = Math.min(size - 1, a + 2 * CH - 1);   // 끝이 없는 요청은 16MB씩
+    // 한 번에 최대 4MB만 돌려줌 (iPhone 플레이어는 '전부 달라'고 요청하기도 하는데, 그대로 주면 메모리가 넘쳐 페이지가 꺼짐.
+    //  범위를 줄여 답하면 플레이어가 나머지를 이어서 다시 요청함)
+    b = Math.min(b, a + (4 << 20) - 1);
     if (a >= size) return new Response('', { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
   }
   const first = Math.floor(a / CH), parts = [];
