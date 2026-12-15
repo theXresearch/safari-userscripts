@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Main
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.11.12.8
+// @version      2026.12.15.1
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.user.js
@@ -41,7 +41,7 @@
   const loadJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
 
   // ================= 설정 (⚙ 버튼으로 켜고 끔, yt-page도 같은 값을 읽음) =================
-  const VERSION = '2026.11.12.8';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
+  const VERSION = '2026.12.15.1';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
   const SET = Object.assign({ prune: true, origAudio: true, sb: true, chanSpeed: true, fresh: true, rest: true, tidy: true, endCards: true,
     shortsNormal: false, swipeBack: true, capLang: '', sbCats: SB_ALL.filter(c => c[2]).map(c => c[0]) }, loadJson('krSet', {}));
   const saveSet = () => localStorage.setItem('krSet', JSON.stringify(SET));
@@ -1152,6 +1152,31 @@
     L.push([no, `버전 ${VERSION}`]);
     return L;
   };
+  // ----- 업데이트 확인 -----
+  // Userscripts 앱(1.8.4부터)이 자동 업데이트 확인을 꺼 두어, 새 버전이 저절로 알려지지 않음 →
+  // ⚙를 열 때 GitHub의 최신 버전과 이 폰에서 동작 중인 버전을 직접 비교. 다르거나 동작하지 않는 스크립트는 설치 버튼
+  const REPO = 'https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/';
+  const updateBox = (el, items) => {   // items: [[이름, 동작 중인 버전 ('' = 동작 안 함)]]
+    const BOX = 'margin-top:10px;padding:10px 12px;border-radius:10px;background:#2c2c2e;font:13px/1.55 -apple-system,sans-serif';
+    const box = el('div', BOX, el('div', 'font-weight:700', '업데이트 확인 중…'));
+    Promise.all(items.map(([n]) => fetch(REPO + n + '.meta.js', { cache: 'no-store' }).then(r => r.text())
+      .then(t => (/@version\s+(\S+)/.exec(t) || [])[1] || '').catch(() => ''))).then(latest => {
+      const rows = items.map(([n, have], i) => ({ n, have, want: latest[i], old: !!latest[i] && (!have || latest[i] > have) }));   // 버전은 날짜 순 글자라 크기 비교 가능
+      const old = rows.filter(r => r.old);
+      const kids = [el('div', 'font-weight:700;margin-bottom:4px', !latest.some(Boolean) ? '업데이트 확인 실패 (인터넷 연결 확인)'
+        : old.length ? `⚠ 업데이트 필요 ${old.length}개 — 아래 버튼을 눌러 설치` : '✓ 모두 최신 버전')];
+      rows.forEach(r => kids.push(el('div', `color:${r.old ? '#ffd60a' : '#999'}`,
+        `${r.n}: ${r.have || '동작 안 함 (꺼짐·삭제됨)'}${r.old ? ' → ' + r.want : ''}`)));
+      old.forEach(r => {
+        const b = el('button', 'display:block;width:100%;margin-top:6px;padding:9px;border:none;border-radius:9px;background:#0a84ff;color:#fff;font:600 14px -apple-system,sans-serif', `⬆ ${r.n} 설치·업데이트`);
+        b.addEventListener('click', () => window.open(REPO + r.n + '.user.js', '_blank'));
+        kids.push(b);
+      });
+      if (old.length) kids.push(el('div', 'color:#999;font-size:12px;margin-top:6px', '열린 탭에서 주소창 왼쪽 🧩(확장 프로그램) → Userscripts → Install(또는 Update)을 누르고, 이 페이지를 새로고침하세요'));
+      box.replaceChildren(...kids);
+    });
+    return box;
+  };
   const loadJsonStr = t => { try { return JSON.parse(t) || {}; } catch (e) { return {}; } };
   const openSettings = () => {
     closeMenu();
@@ -1218,6 +1243,7 @@
     paintStat();
     const statTimer = setInterval(() => { if (!wrap.isConnected) clearInterval(statTimer); else paintStat(); }, 1000);
     sheet.appendChild(statBox);
+    sheet.appendChild(updateBox(h, [['yt-main', VERSION], ['yt-page', html.dataset.krVerPage || '']]));
     const close = h('button', 'width:100%;margin-top:10px;padding:11px;border:none;border-radius:10px;background:#3a3a3c;color:#fff;font:600 15px -apple-system,sans-serif', '닫기');
     close.addEventListener('click', () => wrap.remove());
     wrap.addEventListener('click', e => { if (e.target === wrap) wrap.remove(); });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Main
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.11.12.8
+// @version      2026.12.15.1
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-main.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-main.user.js
@@ -25,7 +25,7 @@
   const NO_DARK = [];
 
   // ================= 설정 (영상 버튼 줄·🚫 줄의 ⚙, 모든 사이트 공통) =================
-  const VERSION = '2026.11.12.8';
+  const VERSION = '2026.12.15.1';
   const SET = { dark: true, copyFix: true, autoFs: true, pauseHidden: true };
   const SET_ITEMS = [
     ['dark', '다크 모드', 'iPhone이 다크 모드일 때 밝은 사이트를 어둡게'],
@@ -243,6 +243,31 @@
     L.push([no, `버전 ${VERSION}`]);
     return L;
   };
+  // ----- 업데이트 확인 -----
+  // Userscripts 앱(1.8.4부터)이 자동 업데이트 확인을 꺼 두어, 새 버전이 저절로 알려지지 않음 →
+  // ⚙를 열 때 GitHub의 최신 버전과 이 폰에서 동작 중인 버전을 직접 비교. 다르거나 동작하지 않는 스크립트는 설치 버튼
+  const REPO = 'https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/';
+  const updateBox = (el, items) => {   // items: [[이름, 동작 중인 버전 ('' = 동작 안 함)]]
+    const BOX = 'margin-top:10px;padding:10px 12px;border-radius:10px;background:#2c2c2e;font:13px/1.55 -apple-system,sans-serif';
+    const box = el('div', BOX, el('div', 'font-weight:700', '업데이트 확인 중…'));
+    Promise.all(items.map(([n]) => fetch(REPO + n + '.meta.js', { cache: 'no-store' }).then(r => r.text())
+      .then(t => (/@version\s+(\S+)/.exec(t) || [])[1] || '').catch(() => ''))).then(latest => {
+      const rows = items.map(([n, have], i) => ({ n, have, want: latest[i], old: !!latest[i] && (!have || latest[i] > have) }));   // 버전은 날짜 순 글자라 크기 비교 가능
+      const old = rows.filter(r => r.old);
+      const kids = [el('div', 'font-weight:700;margin-bottom:4px', !latest.some(Boolean) ? '업데이트 확인 실패 (인터넷 연결 확인)'
+        : old.length ? `⚠ 업데이트 필요 ${old.length}개 — 아래 버튼을 눌러 설치` : '✓ 모두 최신 버전')];
+      rows.forEach(r => kids.push(el('div', `color:${r.old ? '#ffd60a' : '#999'}`,
+        `${r.n}: ${r.have || '동작 안 함 (꺼짐·삭제됨)'}${r.old ? ' → ' + r.want : ''}`)));
+      old.forEach(r => {
+        const b = el('button', 'display:block;width:100%;margin-top:6px;padding:9px;border:none;border-radius:9px;background:#0a84ff;color:#fff;font:600 14px -apple-system,sans-serif', `⬆ ${r.n} 설치·업데이트`);
+        b.addEventListener('click', () => window.open(REPO + r.n + '.user.js', '_blank'));
+        kids.push(b);
+      });
+      if (old.length) kids.push(el('div', 'color:#999;font-size:12px;margin-top:6px', '열린 탭에서 주소창 왼쪽 🧩(확장 프로그램) → Userscripts → Install(또는 Update)을 누르고, 이 페이지를 새로고침하세요'));
+      box.replaceChildren(...kids);
+    });
+    return box;
+  };
   const openSettings = () => {
     closeMenu();
     if (document.getElementById('kw-settings')) return;
@@ -277,7 +302,8 @@
     const close = mk('button', 'width:100%;margin-top:10px;padding:11px;border:none;border-radius:10px;background:#3a3a3c;color:#fff;font:600 15px -apple-system,sans-serif', '닫기');
     close.addEventListener('click', () => wrap.remove());
     wrap.addEventListener('click', e => { if (e.target === wrap) wrap.remove(); });
-    sheet.append(statBox, close);
+    const ds = document.documentElement.dataset;
+    sheet.append(statBox, updateBox(mk, [['web-main', VERSION], ['web-page', ds.kwVerPage || ''], ['web-adblock', ds.kwVerAd || ''], ['web-save', ds.kwVerSave || '']]), close);
     document.body.appendChild(wrap);
   };
   document.addEventListener('kw-open-settings', () => openSettings());   // 🚫 줄의 '⚙ 설정' (web-adblock)

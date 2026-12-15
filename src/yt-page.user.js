@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Page
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.11.12.8
+// @version      2026.12.15.1
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-page.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-page.user.js
@@ -35,6 +35,7 @@
 
   // (document-start 순간에는 <html>이 아직 없을 수 있어 그때그때 찾음)
   const root = () => document.documentElement;
+  const VERSION = '2026.12.15.1';
 
   // ================= 1-2. 광고 미리 빼기 (uBlock·AdGuard의 json-prune 방식) =================
   // YouTube가 영상 정보와 함께 보내는 '광고 일정'(adPlacements·playerAds·adSlots)을 플레이어가 읽기 전에 지움
@@ -96,7 +97,7 @@
   // 신호는 같은 순간에 전달되므로, 화면을 누른 순간 보낸 명령(소리 켜기·화질 변경)도 iOS가 허락함.
   // 새 영상의 화질은 yt-main이 저장한 YouTube '선호 화질'로 YouTube가 스스로 정함 →
   // 재생 시작 직후 화질을 바꾸지 않으므로 자동재생이 끊기지 않음. (재생 중 바꾸면 iOS가 재생을 멈춤)
-  const markReady = () => { if (root()) root().dataset.krPage = '1'; else setTimeout(markReady, 10); };   // yt-main에게 '이 스크립트 동작 중'임을 알림
+  const markReady = () => { if (root()) { root().dataset.krPage = '1'; root().dataset.krVerPage = VERSION; } else setTimeout(markReady, 10); };   // yt-main에게 '이 스크립트 동작 중'임을 알림
   markReady();
   document.addEventListener('kr-cmd', () => {
     const p = player(), v = document.querySelector('video');

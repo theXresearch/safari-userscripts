@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Save
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.11.12.8
+// @version      2026.12.15.1
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.user.js
@@ -24,6 +24,8 @@
   // 받은 조각은 이 사이트의 저장 공간(IndexedDB)에 차곡차곡 쌓음 → 메모리를 적게 쓰고, 중간에 끊겨도 이어받기
   // 다 받으면 조각을 한 파일로 묶어 '파일에 저장'(파일 앱 → 다운로드) 또는 '공유'(사진 앱에 저장 등)
   const ROOT = document.documentElement;
+  const VERSION = '2026.12.15.1';
+  ROOT.dataset.kwVerSave = VERSION;   // web-main ⚙ '업데이트 확인'용
   // 🎬 영상보기 페이지 (받은 영상 목록·재생). 이 페이지에서는 받기 기능을 쓰지 않음
   const LIB = window.__kwLib || 'https://thexresearch.github.io/Tarrot/videos/';
   const LIB_ORIGIN = new URL(LIB).origin;
