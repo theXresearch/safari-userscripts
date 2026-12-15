@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Main
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.15.1
+// @version      2026.12.15.2
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.user.js
@@ -9,7 +9,12 @@
 // @match        *://*.youtube.com/*
 // @run-at       document-start
 // ==/UserScript==
-(function () {
+(function (main) {
+  // 문서 맨 처음(document-start)에는 <html>이 아직 없을 수 있음 (Safari·Userscripts 버전에 따라 다름).
+  // 그 상태에서 <html>에 접근하면 스크립트 전체가 멈추므로, <html>이 생긴 순간 실행
+  if (document.documentElement) return main();
+  new MutationObserver((m, o) => { if (document.documentElement) { o.disconnect(); main(); } }).observe(document, { childList: true });
+})(function () {
   'use strict';
   if (window.top !== window.self) return;   // 다른 사이트에 삽입된 YouTube(iframe)에서는 실행 안 함 (주소 이동으로 깨지지 않게)
   // 원칙: YouTube 재생에 끼어들지 않음. 플레이어는 '사용자가 누른 순간'과 '꼭 필요한 한 번'만 건드림.
@@ -41,7 +46,7 @@
   const loadJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
 
   // ================= 설정 (⚙ 버튼으로 켜고 끔, yt-page도 같은 값을 읽음) =================
-  const VERSION = '2026.12.15.1';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
+  const VERSION = '2026.12.15.2';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
   const SET = Object.assign({ prune: true, origAudio: true, sb: true, chanSpeed: true, fresh: true, rest: true, tidy: true, endCards: true,
     shortsNormal: false, swipeBack: true, capLang: '', sbCats: SB_ALL.filter(c => c[2]).map(c => c[0]) }, loadJson('krSet', {}));
   const saveSet = () => localStorage.setItem('krSet', JSON.stringify(SET));
@@ -1273,4 +1278,4 @@
   look(1000, () => { trimViews(); addDates(); });
   look(1000, () => { cleanHeader(); hideComments(); hideAdRows(); hideChips(); });
   look(1000, hideAvatars);
-})();
+});

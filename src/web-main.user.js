@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Main
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.15.1
+// @version      2026.12.15.2
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-main.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-main.user.js
@@ -12,7 +12,12 @@
 // @grant        GM.getValue
 // @grant        GM.setValue
 // ==/UserScript==
-(function () {
+(function (main) {
+  // 문서 맨 처음(document-start)에는 <html>이 아직 없을 수 있음 (Safari·Userscripts 버전에 따라 다름).
+  // 그 상태에서 <html>에 접근하면 스크립트 전체가 멈추므로, <html>이 생긴 순간 실행
+  if (document.documentElement) return main();
+  new MutationObserver((m, o) => { if (document.documentElement) { o.disconnect(); main(); } }).observe(document, { childList: true });
+})(function () {
   'use strict';
   if (window.top !== window.self) return;   // iframe 안에서는 실행 안 함
 
@@ -25,7 +30,7 @@
   const NO_DARK = [];
 
   // ================= 설정 (영상 버튼 줄·🚫 줄의 ⚙, 모든 사이트 공통) =================
-  const VERSION = '2026.12.15.1';
+  const VERSION = '2026.12.15.2';
   const SET = { dark: true, copyFix: true, autoFs: true, pauseHidden: true };
   const SET_ITEMS = [
     ['dark', '다크 모드', 'iPhone이 다크 모드일 때 밝은 사이트를 어둡게'],
@@ -761,4 +766,4 @@
     if (!document.body || document.hidden) return;   // 화면이 꺼져 있으면 쉼 (배터리 절약)
     try { ensureStyles(); updateVideos(); applyDark(); } catch (e) {}
   }, 1500);
-})();
+});

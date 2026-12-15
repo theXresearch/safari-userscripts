@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web AdBlock
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.15.1
+// @version      2026.12.15.2
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-adblock.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-adblock.user.js
@@ -10,7 +10,12 @@
 // @exclude      *://*.youtube.com/*
 // @run-at       document-start
 // ==/UserScript==
-(function () {
+(function (main) {
+  // 문서 맨 처음(document-start)에는 <html>이 아직 없을 수 있음 (Safari·Userscripts 버전에 따라 다름).
+  // 그 상태에서 <html>에 접근하면 스크립트 전체가 멈추므로, <html>이 생긴 순간 실행
+  if (document.documentElement) return main();
+  new MutationObserver((m, o) => { if (document.documentElement) { o.disconnect(); main(); } }).observe(document, { childList: true });
+})(function () {
   'use strict';
   if (window.top !== window.self) return;   // iframe 안에서는 실행 안 함
 
@@ -33,7 +38,7 @@
   const offsite = url => { const h = hostOf(url); return !!h && baseDomain(h) !== myBase; };
   // web-page(실드: 광고 새 창·광고 링크·몰래 이동 차단)도 같은 목록을 쓰도록 공유
   document.documentElement.dataset.kwAd = AD_NET.source + '|' + GAMBLE.source;
-  const VERSION = '2026.12.15.1';
+  const VERSION = '2026.12.15.2';
   document.documentElement.dataset.kwVerAd = VERSION;   // web-main ⚙ '업데이트 확인'용
 
   const own = el => !!(el.closest && el.closest('[id^="kw-"]'));   // 스크립트가 만든 버튼·안내창
@@ -326,4 +331,4 @@
     b.addEventListener('click', () => (picking ? stopPicking() : startPicking()));
     document.body.appendChild(b);
   }
-})();
+});

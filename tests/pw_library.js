@@ -131,7 +131,7 @@ const probe = f => {
   await p.evaluate(() => [...document.querySelectorAll('#kw-savepanel button')].find(b => /소리만/.test(b.textContent)).click());
   await waitFor(() => p.evaluate(() => !!document.getElementById('kw-savelib')));
   lib = await sendAndOpen();
-  await lib.waitForTimeout(1500);
+  for (let i = 0; i < 40 && !(await lib.evaluate(() => document.querySelectorAll('.row').length)); i++) await lib.waitForTimeout(300);
   f = await libFile(lib, 'audio');
   console.log('4 audio only:', f.name, f.audio, '|', probe(f.f), '| row icon:', await lib.evaluate(() => (document.querySelector('.thumb') || {}).textContent));
   await lib.close();
@@ -142,7 +142,8 @@ const probe = f => {
   await p.evaluate(() => [...document.querySelectorAll('#kw-savepanel button')].find(b => /소리만/.test(b.textContent)).click());
   await waitFor(() => p.evaluate(() => !!document.getElementById('kw-savelib')));
   lib = await sendAndOpen();
-  await lib.waitForTimeout(1500);
+  for (let i = 0; i < 40 && !(await lib.evaluate(() => /따로 소리/.test(document.getElementById('list').innerText))); i++) await lib.waitForTimeout(300);
+  await lib.waitForTimeout(500);
   f = await libFile(lib, 'alt-audio');
   console.log('5 separate audio:', f.name, '|', probe(f.f));
   // 6. 영상보기 설정
