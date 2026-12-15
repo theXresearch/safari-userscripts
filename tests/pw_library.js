@@ -95,11 +95,25 @@ const probe = f => {
   const ask = await lib.evaluate(() => !document.getElementById('sheetWrap').hidden && /어떻게 볼까요/.test(document.getElementById('sheet').innerText));
   await lib.evaluate(() => [...document.querySelectorAll('#sheet .item')].find(b => /Safari에서 바로/.test(b.textContent)).click());
   await lib.waitForTimeout(600);
-  const playing = await lib.evaluate(() => !document.getElementById('player').hidden && /^blob:/.test(document.getElementById('video').src));
+  const playing = await lib.evaluate(() => !document.getElementById('player').hidden && /^blob:|\/v\//.test(document.getElementById('video').src));
   await lib.evaluate(() => document.getElementById('pclose').click());
   await row(); await lib.waitForTimeout(500);
   const direct = await lib.evaluate(() => !document.getElementById('player').hidden && document.getElementById('sheetWrap').hidden);
   await lib.evaluate(() => document.getElementById('pclose').click());
+  // 2-2. 서비스 워커가 저장 공간에서 요청된 범위만 꺼내 줌 (큰 영상도 메모리 적게)
+  await lib.reload(); await lib.waitForTimeout(1500);
+  const sw = await lib.evaluate(async () => {
+    const m = (await new Promise(r => { const o = indexedDB.open('kw-videos'); o.onsuccess = () => { const q = o.result.transaction('meta').objectStore('meta').getAll(); q.onsuccess = () => r(q.result); }; }))[0];
+    const res = await fetch('v/' + encodeURIComponent(m.id), { headers: { Range: 'bytes=4-11' } });
+    const head = new Uint8Array(await res.arrayBuffer());
+    const tail = await fetch('v/' + encodeURIComponent(m.id), { headers: { Range: 'bytes=-10' } });
+    if (!navigator.serviceWorker || !navigator.serviceWorker.controller) return 'no-sw (이 브라우저는 시험 환경에서 서비스 워커 없음)';
+    return [res.status, res.headers.get('content-range'), String.fromCharCode(...head), tail.status, (await tail.arrayBuffer()).byteLength];
+  });
+  await row(); await lib.waitForTimeout(800);
+  const swSrc = await lib.evaluate(() => document.getElementById('video').getAttribute('src'));
+  await lib.evaluate(() => document.getElementById('pclose').click());
+  console.log('2-2 sw range:', JSON.stringify(sw), '| player src via sw:', /^v\//.test(swSrc));
   console.log('2 first tap asks:', ask, '| plays in Safari:', playing, '| remembered → direct play:', direct);
 
   // 3. 길게 누름(메뉴) → 이름 바꾸기 → 삭제(두 번 눌러 완전히)

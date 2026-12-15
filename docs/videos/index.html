@@ -80,12 +80,29 @@ const DB = (() => {
     all: () => tx('meta', 'readonly', t => t.objectStore('meta').getAll()),
     put: m => tx('meta', 'readwrite', t => t.objectStore('meta').put(m)),
     file: id => tx('files', 'readonly', t => t.objectStore('files').getAll(span(id))).then(ps => (ps && ps.length ? new Blob(ps) : null)),
+    // 받은 파일을 조금씩 읽어 하나의 8MB 그릇에 모았다가 저장하고 그릇을 다시 씀 →
+    // 큰 영상(수백 MB)도 메모리를 8MB 안팎만 씀 (예전 방식은 Safari 메모리가 넘쳐 페이지가 반복해서 꺼질 수 있었음)
     add: async (m, blob, onProgress) => {
-      for (let i = 0, at = 0; at < blob.size; i++, at += CH) {
-        const part = new Blob([await blob.slice(at, at + CH).arrayBuffer()]);
-        await tx('files', 'readwrite', t => t.objectStore('files').put(part, [m.id, i]));
-        if (onProgress) onProgress(Math.min(1, (at + CH) / blob.size));
+      const rd = blob.stream().getReader(), buf = new Uint8Array(CH);
+      let fill = 0, i = 0, got = 0;
+      const flush = async () => {
+        if (!fill) return;
+        const part = new Blob([buf.subarray(0, fill)]);   // 복사본을 저장 (그릇은 다시 씀)
+        fill = 0;
+        await tx('files', 'readwrite', t => t.objectStore('files').put(part, [m.id, i++]));
+        if (onProgress) onProgress(Math.min(1, got / blob.size));
+      };
+      for (;;) {
+        const { done, value } = await rd.read();
+        if (done) break;
+        for (let off = 0; off < value.length;) {
+          const n = Math.min(CH - fill, value.length - off);
+          buf.set(value.subarray(off, off + n), fill);
+          fill += n; off += n; got += n;
+          if (fill === CH) await flush();
+        }
       }
+      await flush();
       return tx('meta', 'readwrite', t => t.objectStore('meta').put(m));
     },
     del: id => tx(['meta', 'files'], 'readwrite', t => { t.objectStore('files').delete(span(id)); return t.objectStore('meta').delete(id); })
@@ -182,13 +199,19 @@ async function openApp(m, again) {
 
 // ---------- Safari 플레이어 (본 곳부터 이어 보기) ----------
 let playing = null, url = '', lastSave = 0;
+// 영상 주소: 이 페이지의 서비스 워커가 저장 공간에서 필요한 부분만 꺼내 줌 (v/영상ID) → 큰 영상도 메모리를 적게 씀
+// 서비스 워커가 아직 준비되지 않았으면 예전 방식(파일 통째로)
+const srcOf = async m => {
+  if (navigator.serviceWorker && navigator.serviceWorker.controller) return 'v/' + encodeURIComponent(m.id);
+  const b = await DB.file(m.id).catch(() => null);
+  return b ? URL.createObjectURL(new Blob([b], { type: mime(m) })) : '';
+};
 async function play(m) {
-  let b;
-  try { b = await DB.file(m.id); } catch (e) { b = null; }
-  if (!b) return alert('파일이 없습니다');
+  const src = await srcOf(m);
+  if (!src) return alert('파일이 없습니다');
   const v = $('video');
-  if (url) URL.revokeObjectURL(url);
-  url = URL.createObjectURL(new Blob([b], { type: mime(m) }));
+  if (url && url.startsWith('blob:')) URL.revokeObjectURL(url);
+  url = src;
   playing = m;
   $('ptitle').textContent = m.name;
   $('player').hidden = false;
@@ -270,13 +293,17 @@ window.addEventListener('message', async e => {
   incoming--; showRecv();
 });
 // 썸네일: 영상의 10% 지점 한 장면
-function makeThumb(m) {
-  if (m.audio) return;
-  DB.file(m.id).then(b => {
-    if (!b) return;
-    const v = document.createElement('video'), u = URL.createObjectURL(new Blob([b], { type: mime(m) }));
-    v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = u;
-    const done = () => { URL.revokeObjectURL(u); v.removeAttribute('src'); v.load(); };
+// 한 번만 시도 (시도 표시를 먼저 저장 → 만들다 페이지가 꺼져도 다시 시도하다 또 꺼지는 일이 없음)
+async function makeThumb(m) {
+  if (m.audio || m.thumb || m.thumbTried) return;
+  m.thumbTried = true;
+  await DB.put(m).catch(() => {});
+  const u = await srcOf(m);
+  if (!u) return;
+  {
+    const v = document.createElement('video');
+    v.muted = true; v.playsInline = true; v.preload = 'metadata'; v.src = u;
+    const done = () => { if (u.startsWith('blob:')) URL.revokeObjectURL(u); v.removeAttribute('src'); v.load(); };
     v.addEventListener('loadedmetadata', () => { if (!m.dur && isFinite(v.duration)) m.dur = v.duration; v.currentTime = Math.min((m.dur || 10) * 0.1, 60); }, { once: true });
     v.addEventListener('seeked', () => {
       try {
@@ -287,13 +314,19 @@ function makeThumb(m) {
       done(); DB.put(m).then(render);
     }, { once: true });
     v.addEventListener('error', done, { once: true });
-  });
+  }
 }
 
 // 시작
 try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});   // 인터넷 없이도 열리게
-render();
+render().then(() => {   // 썸네일이 없는 영상은 서비스 워커가 준비된 뒤 하나씩 (한 번만)
+  if (!navigator.serviceWorker) return;
+  navigator.serviceWorker.ready.then(() => setTimeout(async () => {
+    if (!navigator.serviceWorker.controller) return;
+    for (const m of items.filter(x => !x.thumb && !x.thumbTried && !x.audio)) { await makeThumb(m); await new Promise(r => setTimeout(r, 4000)); }
+  }, 1500));
+});
 if (window.opener) try { window.opener.postMessage({ kwLib: 'ready' }, '*'); } catch (e) {}
 </script>
 </body>

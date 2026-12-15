@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Save
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.15.2
+// @version      2026.12.15.3
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.user.js
@@ -24,7 +24,7 @@
   // 받은 조각은 이 사이트의 저장 공간(IndexedDB)에 차곡차곡 쌓음 → 메모리를 적게 쓰고, 중간에 끊겨도 이어받기
   // 다 받으면 조각을 한 파일로 묶어 '파일에 저장'(파일 앱 → 다운로드) 또는 '공유'(사진 앱에 저장 등)
   const ROOT = document.documentElement;
-  const VERSION = '2026.12.15.2';
+  const VERSION = '2026.12.15.3';
   ROOT.dataset.kwVerSave = VERSION;   // web-main ⚙ '업데이트 확인'용
   // 🎬 영상보기 페이지 (받은 영상 목록·재생). 이 페이지에서는 받기 기능을 쓰지 않음
   const LIB = window.__kwLib || 'https://thexresearch.github.io/Tarrot/videos/';
@@ -420,18 +420,19 @@
   };
   // 🎬 영상보기로 보내기: 영상보기 페이지를 새 탭으로 열고, 그 페이지가 준비되면 영상 파일을 하나씩 건넴 → 받았다고 하면 임시 파일 삭제
   // 새 탭은 손가락으로 누른 바로 그 순간에만 열 수 있음 (iPhone 규칙) → 무엇보다 먼저 탭을 열고, 보낼 영상은 그다음에 찾음
-  const sendToLibrary = async list => {
+  // 영상보기 탭이 '준비됨'을 보내기 전에 듣기 시작해야 함 (탭이 빨리 열리면 신호를 놓쳐 아무것도 넘어가지 않던 문제)
+  const sendToLibrary = givenList => {
     const w = window.open(LIB, '_blank');
     if (!w) return toast('새 탭을 열 수 없음 — 다시 눌러 주세요');
-    list = list || (await DB.jobs().catch(() => [])).filter(j => j.state === 'done' && !j.savedAt);
-    if (!list.length) return;
-    let sent = false;
+    let sent = false, list = givenList || [];
+    const listReady = givenList ? Promise.resolve(givenList)
+      : DB.jobs().catch(() => []).then(js => (list = js.filter(j => j.state === 'done' && !j.savedAt)));
     setTimeout(() => { if (!sent) toast('영상보기 페이지가 응답하지 않음 — 인터넷 연결 또는 페이지 주소를 확인하세요'); }, 20000);
     const onMsg = async e => {
       if (e.source !== w || e.origin !== LIB_ORIGIN || !e.data) return;
       if (e.data.kwLib === 'ready' && !sent) {
         sent = true;
-        for (const j of list) {
+        for (const j of await listReady) {
           const blob = await prepare(j);
           w.postMessage({ kwLib: 'put', blob, item: { id: j.id, name: j.name, dur: j.dur || 0, h: j.h || 0, audio: !!j.audioOnly, ts: j.fmt === 'ts', site: location.hostname } }, LIB_ORIGIN);
         }
@@ -441,7 +442,7 @@
         if (list.every(x => x.savedAt)) window.removeEventListener('message', onMsg);
       } else if (e.data.kwLib === 'fail') toast('영상보기에 넣지 못함: ' + (e.data.err || ''));
     };
-    window.addEventListener('message', onMsg);
+    window.addEventListener('message', onMsg);   // 탭을 연 바로 그 순간에 듣기 시작
   };
   // 화면 아래 띠: '✓ 받기 완료 n개 — 🎬 영상보기에 넣기'
   // ✕로 닫으면 이 영상들에 대해서는 다시 띄우지 않음 (⬇ 버튼의 '🎬 n'으로 언제든 넣기)
