@@ -65,10 +65,11 @@ const serve = (route, file, req, cors, range = true) => {
       return r.fulfill({ contentType: 'text/html; charset=utf-8', body: html });
     }
     if (slow && /\/(enc|v240|fm)\/s00[3-9]\.(ts|m4s)$/.test(u.pathname)) return setTimeout(() => serve(r, u.pathname.replace(/^\/hls\//, ''), req, true), 4000);
-    if (u.pathname === '/hls/long.m3u8') {   // 같은 조각을 두 번 = 40초짜리 다른 영상
+    if (u.pathname === '/hls/long.m3u8' || u.pathname === '/hls/long3.m3u8') {   // 같은 조각을 두 번 = 40초 (long3: 세 번 = 60초) 다른 영상
+      const n = u.pathname.includes('long3') ? 3 : 2;
       const pl = fs.readFileSync(path.join(FX, 'v240/index.m3u8'), 'utf8').split('\n');
       const segs = pl.filter(l => /^#EXTINF|^s\d/.test(l)).map(l => (l.startsWith('s') ? 'v240/' + l : l));
-      return r.fulfill({ contentType: 'application/vnd.apple.mpegurl', headers: { 'access-control-allow-origin': '*' }, body: ['#EXTM3U', '#EXT-X-TARGETDURATION:2', ...segs, ...segs, '#EXT-X-ENDLIST'].join('\n') });
+      return r.fulfill({ contentType: 'application/vnd.apple.mpegurl', headers: { 'access-control-allow-origin': '*' }, body: ['#EXTM3U', '#EXT-X-TARGETDURATION:2', ...[].concat(...Array(n).fill(segs)), '#EXT-X-ENDLIST'].join('\n') });
     }
     if (u.hostname === 'cdn.test') return serve(r, u.pathname.replace(/^\/hls\//, ''), req, true, !u.pathname.includes('norange'));
     if (u.hostname === 'nocors.test') return serve(r, u.pathname.replace(/^\/hls\//, ''), req, false);
@@ -196,7 +197,7 @@ const serve = (route, file, req, cors, range = true) => {
 
   // K. 두 개를 받으면 하나씩 차례로
   await load('src=' + enc('https://cdn.test/hls/v240/index.m3u8') + '&src2=' + enc('https://cdn.test/hls/fm/index.m3u8'));
-  await open();
+  await open(); await tap('▸ 이 페이지에서'); await p.waitForTimeout(600);   // 길이 정보가 없으면 최근 것만 본 영상 → 나머지는 펼쳐서
   const downloads = [];
   p.on('download', d => downloads.push(d));
   slow = true;   // 첫 번째가 오래 걸리도록 (enc 아님 → v240 조각을 느리게)
@@ -255,6 +256,27 @@ const serve = (route, file, req, cors, range = true) => {
   const jName = 'fmt=' + await p.evaluate(async () => { const r = indexedDB.open('kw-save'); await new Promise(x => { r.onsuccess = x; }); return new Promise(res => { const q = r.result.transaction('jobs').objectStore('jobs').getAll(); q.onsuccess = () => res(q.result.map(j => j.fmt).join()); }); });
   console.log('J no mux:', s.ok, jName, '|', s.ok ? probe(s.f) : s.err);
   await close(); await cleanAll();
+  // Q. 같은 창에서 다른 영화로 이동(새로고침 없음): 앞 영화(40초)를 받지 말고 지금 영화(20초)를 받아야 함
+  await load('src=' + enc('https://cdn.test/hls/long.m3u8') + '&og=' + enc('천문'));
+  await p.waitForTimeout(800);
+  await p.evaluate(() => { history.pushState({}, '', '/movie2'); document.querySelector('meta[property="og:title"]').content = '하녀 2026'; document.title = '하녀 2026';
+    const d = document.createElement('div'); d.className = 'vjs-menu-title'; d.textContent = 'Chapters'; document.body.prepend(d);
+    fetch('https://cdn.test/hls/v240/index.m3u8').then(r => r.text()); });
+  await p.waitForTimeout(1500);
+  await p.evaluate(() => document.getElementById('kw-save').click());
+  await p.waitForSelector('#kw-savepick');
+  console.log('Q sheet:', (await p.evaluate(() => document.getElementById('kw-savepick').innerText)).replace(/\n+/g, ' | '));
+  await p.evaluate(() => document.getElementById('kw-savepick').remove());
+  // Q2. 한 페이지에서 두 영상을 차례로 불러옴(길이 정보 없음) → 더 긴 앞 것(1:00)이 아니라 나중 것(0:40)
+  await load('src=' + enc('https://cdn.test/hls/long3.m3u8') + '&og=' + enc('두 편'));
+  await p.waitForTimeout(800);
+  await p.evaluate(() => fetch('https://cdn.test/hls/long.m3u8').then(r => r.text()));
+  await p.waitForTimeout(1200);
+  await p.evaluate(() => document.getElementById('kw-save').click());
+  await p.waitForSelector('#kw-savepick');
+  console.log('Q2 sheet:', (await p.evaluate(() => document.getElementById('kw-savepick').innerText)).replace(/\n+/g, ' | '));
+  await p.evaluate(() => document.getElementById('kw-savepick').remove());
+
   // P. '사진 앱' 방식: 다 받으면 아래 띠 → '📷 사진 앱에 저장' 한 번 → 공유 화면(비디오 저장) → 임시 파일 삭제
   await p.evaluate(() => localStorage.setItem('gm:saveSet', JSON.stringify('{"saveTo":"photos"}')));
   await load('src=' + enc('https://cdn.test/hls/v240/index.m3u8'));

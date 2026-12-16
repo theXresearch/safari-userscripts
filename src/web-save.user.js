@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Save
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.15.6
+// @version      2026.12.15.7
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.user.js
@@ -24,7 +24,7 @@
   // 받은 조각은 이 사이트의 저장 공간(IndexedDB)에 차곡차곡 쌓음 → 메모리를 적게 쓰고, 중간에 끊겨도 이어받기
   // 다 받으면 조각을 한 파일로 묶어 '파일에 저장'(파일 앱 → 다운로드) 또는 '공유'(사진 앱에 저장 등)
   const ROOT = document.documentElement;
-  const VERSION = '2026.12.15.6';
+  const VERSION = '2026.12.15.7';
   ROOT.dataset.kwVerSave = VERSION;   // web-main ⚙ '업데이트 확인'용
   const CONCURRENCY = 4;                 // 동시에 받는 조각 수
   const CHUNK = 4 << 20;                 // 일반 영상 파일은 4MB씩
@@ -471,8 +471,13 @@
       if (t) break;
     }
     // 사이트 공통 소개 문구(예: '별별티비 - 영화, 드라마, 예능 … 무료 다시보기')는 영상 제목이 아님 → 건너뜀
-    const generic = x => !x || /무료\s*다시보기|다시보기\s*사이트|영화,\s*드라마|watch\s+free|free\s+movies|^home$/i.test(x);
-    const head = () => { const h = document.querySelector('h1, h2, .title, [class*="title"]'); return h ? h.textContent.trim().slice(0, 150) : ''; };
+    const generic = x => !x || /무료\s*다시보기|다시보기\s*사이트|영화,\s*드라마|watch\s+free|free\s+movies|^home$/i.test(x) ||
+      /^(chapters?|captions?|subtitles?|descriptions?|audio\s*track|quality|settings?|playback\s*rate|video\s*player|자막|화질|설정|재생)$/i.test(x.trim());
+    const head = () => {
+      const h = [...document.querySelectorAll('h1, h2, .title, [class*="title"]')]
+        .find(e => !e.closest('.video-js, [class*="vjs"], [class*="player"], [class*="menu"], nav, header, footer') && e.textContent.trim() && !generic(e.textContent.trim()));
+      return h ? h.textContent.trim().slice(0, 150) : '';
+    };
     t = [t, meta('og:title'), meta('twitter:title'), document.title, head()].find(x => x && !generic(x)) || t || document.title;
     const site = (meta('og:site_name') || location.hostname.replace(/^(www|m)\./, '').split('.')[0]).toLowerCase();
     // '제목 - 사이트' · '제목 | 사이트' 처럼 사이트 이름이 든 끝부분만 뺌 (제목 안의 '-'는 그대로: 예 ABC-123)
@@ -548,13 +553,21 @@
   };
 
   // ================= 7. 이 페이지의 영상 찾기 =================
-  const fromFrames = new Map();        // iframe 안 플레이어가 알려 준 주소
+  const fromFrames = new Map();        // iframe별 그 안 플레이어가 알려 준 주소 (가장 최근 목록만)
   const frameDurs = new Map();         // iframe별 재생한 영상 길이
   window.addEventListener('message', e => {
     const d = e.data;
-    if (d && Array.isArray(d.kwMedia)) d.kwMedia.forEach(m => { if (m && typeof m.u === 'string' && /^https?:/.test(m.u)) fromFrames.set(m.u, m); });
+    if (d && Array.isArray(d.kwMedia)) fromFrames.set(e.source, d.kwMedia.filter(m => m && typeof m.u === 'string' && /^https?:/.test(m.u)));
     if (d && Array.isArray(d.kwDur)) frameDurs.set(e.source, d.kwDur.filter(x => typeof x === 'number'));
   });
+  // 페이지 주소가 바뀌면(다른 영화·다른 회로 이동, 새로고침 없이) 이전 영상의 기록을 모두 버림
+  // → 앞에서 본 영상을 다른 제목으로 또 받는 일 방지
+  let pageHref = location.href, pageCut = 0;
+  setInterval(() => {
+    if (location.href === pageHref) return;
+    pageHref = location.href; pageCut = Date.now();
+    fromFrames.clear(); frameDurs.clear(); parsed.clear();
+  }, 500);
   // 사용자가 재생한 영상의 길이 (이 페이지 + iframe 안)
   const watchedDurs = () => {
     const out = [];
@@ -570,13 +583,16 @@
       if (!u || !/^https?:/.test(u)) return;
       if (all.has(u)) { if (v) all.get(u).v = 1; } else all.set(u, { u, t, at: at || 0, v: v ? 1 : 0 });
     };
-    try { JSON.parse(ROOT.dataset.kwMedia || '[]').forEach(m => add(m.u, m.t, m.at, m.v)); } catch (e) {}
-    fromFrames.forEach(m => add(m.u, m.t, m.at, m.v));
+    try { JSON.parse(ROOT.dataset.kwMedia || '[]').forEach(m => { if (!m.page || m.page === location.href) add(m.u, m.t, m.at, m.v); }); } catch (e) {}
+    fromFrames.forEach((ms, src) => { if (src && src.closed) return; ms.forEach(m => { if ((m.at || 0) >= pageCut) add(m.u, m.t, m.at, m.v); }); });
     document.querySelectorAll('video, video source').forEach(v => {
       const s = v.currentSrc || v.src || '';
       if (s && !/^blob:/.test(s)) add(s, /m3u8/i.test(s) ? 'hls' : 'file', Date.now(), !v.paused || v.currentTime > 1);
     });
-    try { performance.getEntriesByType('resource').forEach(r => { if (/\.m3u8([?#]|$)/i.test(r.name)) add(r.name, 'hls', r.startTime); }); } catch (e) {}
+    try {
+      const t0 = performance.timeOrigin || (Date.now() - performance.now());
+      performance.getEntriesByType('resource').forEach(r => { const at = t0 + r.startTime; if (at >= pageCut && /\.m3u8([?#]|$)/i.test(r.name)) add(r.name, 'hls', at); });
+    } catch (e) {}
     return [...all.values()];
   };
   const inspect = c => {
@@ -602,9 +618,16 @@
       .sort((a, b) => (b.p && b.p.master ? 1 : 0) - (a.p && a.p.master ? 1 : 0) || b.c.at - a.c.at);
     // 지금 보는 영상 = 재생 중인 영상이 실제로 쓰는 주소, 또는 재생한 영상과 길이가 같은 재생 목록
     // (같은 페이지에서 함께 잡힌 다른 영상·미리보기·광고·이전 페이지 영상은 '다른 영상'으로 따로)
-    const durs = watchedDurs();
+    const durs = watchedDurs().concat([...document.querySelectorAll('video')].map(v => v.duration).filter(d => isFinite(d) && d > 10));
     list.forEach(x => { x.main = !!x.c.v || (!!x.p && !!x.p.dur && durs.some(d => sameLen(x.p.dur, d))); });
-    if (!list.some(x => x.main)) list.forEach(x => { x.main = true; });   // 판단할 정보가 없으면 모두 보여 줌
+    // 판단할 정보가 없으면: 가장 최근에 불러온 영상 하나를 본 영상으로 (예전에 '가장 긴 것'을 골라 이전 영화를 받던 문제)
+    if (!list.some(x => x.main)) {
+      // 쓸 수 있는 것(영상 파일, 화질 목록, 조각이 있는 재생 목록) 중 광고 길이(30초 미만)가 아닌 것을 먼저, 그 안에서 가장 최근 것
+      const ok = list.filter(x => !x.p || (!x.p.error && !x.p.live && (x.p.master || (x.p.segs && x.p.segs.length))));
+      const long = x => !x.p || x.p.master || x.p.dur >= 30;
+      const top = (ok.length ? ok : list).slice().sort((a, b) => (long(b) - long(a)) || (b.c.at - a.c.at))[0];
+      if (top) top.main = true;
+    }
     list.forEach(x => { x.c.main = x.main; });
     return list;
   };
@@ -618,7 +641,7 @@
     const ok = list.filter(x => x.main && (!x.p || (!x.p.error && !x.p.live)));
     const len = x => (x.p && x.p.master ? mainDuration() || 1e6 : x.p ? x.p.dur : mainDuration());
     return ok.sort((a, b) => ((b.p && b.p.master ? 2 : b.p ? 1 : 0) - (a.p && a.p.master ? 2 : a.p ? 1 : 0)) ||
-      ((len(b) >= 30) - (len(a) >= 30)) || (len(b) - len(a)))[0];
+      ((len(b) >= 30) - (len(a) >= 30)) || (b.c.at - a.c.at) || (len(b) - len(a)))[0];
   };
   let picking = false;                 // ⬇를 누르고 영상을 고르는 중 (버튼에 '⬇ …')
   const oneTap = async () => {
@@ -627,17 +650,19 @@
     const b = document.getElementById('kw-save');
     picking = true;
     if (b) b.textContent = '⬇ …';
-    const best = bestOf(await listing());
+    const list = await listing();
+    const best = bestOf(list);
     picking = false;
     refresh();
     if (!best) { toast('받을 영상을 찾지 못함 → 영상을 먼저 재생한 뒤 다시 누르세요'); return openPanel(); }
-    qualitySheet(best.c, best.p);
+    qualitySheet(best.c, best.p, list.length > 1);
   };
   // 화질 고르기 (한 번 누르면 바로 받기 시작). ★ = 설정한 기본 화질
-  const qualitySheet = (c, p) => {
+  const qualitySheet = (c, p, more) => {
     const old = document.getElementById('kw-savepick'); if (old) old.remove();
     const go = (label, fn, main) => btn(label, async () => { wrap.remove(); try { await fn(); } catch (e) { toast('받을 수 없음: ' + e.message); } refresh(); }, main ? '#0a84ff' : '');
     const list = mk('div', 'display:flex;flex-direction:column;gap:8px;margin-top:10px');
+    const len = (p && p.dur) || mainDuration();   // 받을 영상의 길이 → 지금 보는 영상과 같은지 바로 확인
     if (p && p.master) {
       const def = pickVariant(p.variants);
       [def, ...p.variants.filter(v => v !== def)].forEach(v => {
@@ -646,11 +671,12 @@
       });
     } else list.appendChild(go(`영상 받기${p && p.dur ? '  ·  ' + fmtT(p.dur) : ''}`, () => begin(c, p, null), true));
     if (c.t !== 'file') list.appendChild(go('🎵 소리만 받기', () => beginAudio(c, p)));
+    if (more) list.appendChild(go('↔ 이 영상이 아니면: 다른 영상 고르기', () => { showMore.others = true; openPanel(); }));
     list.querySelectorAll('button').forEach(b => { b.style.cssText += 'width:100%;padding:13px;font-size:16px;text-align:left;'; });
     const sheet = mk('div', 'position:absolute;left:0;right:0;bottom:0;background:#1c1c1e;color:#fff;border-radius:16px 16px 0 0;' +
       'padding:16px 16px calc(18px + env(safe-area-inset-bottom));font:14px -apple-system,sans-serif',
       mk('div', 'display:flex;align-items:center', mk('div', 'flex:1;font:700 17px -apple-system,sans-serif', '어떤 화질로 받을까요?'), btn('닫기', () => wrap.remove())),
-      mk('div', 'color:#999;font-size:12px;margin-top:4px;word-break:break-all', videoTitle()), list);
+      mk('div', 'color:#ccc;font-size:13px;margin-top:4px;word-break:break-all', videoTitle() + (len ? `  ·  길이 ${fmtT(len)}` : '')), list);
     const wrap = mk('div', 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.5)', sheet);
     wrap.id = 'kw-savepick';
     wrap.addEventListener('click', e => { if (e.target === wrap) wrap.remove(); });
