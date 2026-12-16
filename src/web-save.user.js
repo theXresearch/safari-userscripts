@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Save
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.15.5
+// @version      2026.12.15.6
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.user.js
@@ -24,7 +24,7 @@
   // 받은 조각은 이 사이트의 저장 공간(IndexedDB)에 차곡차곡 쌓음 → 메모리를 적게 쓰고, 중간에 끊겨도 이어받기
   // 다 받으면 조각을 한 파일로 묶어 '파일에 저장'(파일 앱 → 다운로드) 또는 '공유'(사진 앱에 저장 등)
   const ROOT = document.documentElement;
-  const VERSION = '2026.12.15.5';
+  const VERSION = '2026.12.15.6';
   ROOT.dataset.kwVerSave = VERSION;   // web-main ⚙ '업데이트 확인'용
   const CONCURRENCY = 4;                 // 동시에 받는 조각 수
   const CHUNK = 4 << 20;                 // 일반 영상 파일은 4MB씩
@@ -330,7 +330,8 @@
 
   // ================= 6-2. 설정·기록 (모든 사이트 공통, Userscripts 저장소) =================
   // SS: quality = 기본 화질(세로 픽셀, 0 = 가장 좋은 화질) · oneTap = ⬇ 한 번에 바로 받기 · autoSave = 다 받으면 저장 · autoClean = 저장 후 임시 파일 정리
-  const SS = { quality: 1080, oneTap: true, autoSave: true, autoClean: true };
+  // saveTo = 다 받은 영상을 둘 곳: 'photos'(사진 앱 — 바로 보기 가장 쉬움, 기본) | 'files'(파일 앱 Downloads)
+  const SS = { quality: 1080, oneTap: true, autoSave: true, autoClean: true, saveTo: 'photos' };
   const CLEAN_MS = window.__kwSaveCleanMs || 10 * 60000;          // 저장 후 임시 파일을 지우기까지 (Safari가 파일 앱으로 옮길 시간)
   const STALE_MS = 3 * 864e5;           // 3일 동안 손대지 않은 받다 만 작업은 자동 정리
   const SHORTCUT = '영상 모두 삭제';     // '받은 영상 모두 삭제'가 실행할 단축어 이름
@@ -408,9 +409,32 @@
     const js = await DB.jobs().catch(() => []);
     for (const j of js) {
       if (j.state !== 'done' || saving.has(j.id)) continue;
-      if (!j.savedAt && SS.autoSave && visible()) { saving.add(j.id); await saveToFiles(j, true).catch(() => {}); saving.delete(j.id); }
+      if (!j.savedAt && SS.saveTo === 'files' && SS.autoSave && visible()) { saving.add(j.id); await saveToFiles(j, true).catch(() => {}); saving.delete(j.id); }
       else if (j.savedAt && SS.autoClean && Date.now() - j.savedAt > CLEAN_MS) await remove(j);
     }
+    doneBar(js.filter(j => j.state === 'done' && !j.savedAt && SS.saveTo === 'photos'));
+  };
+  // 사진 앱 저장: 웹페이지는 사진 앱에 직접 넣을 수 없어 iPhone 공유 화면의 '비디오 저장'을 씀 (손가락 탭이 있어야 열림)
+  //  → 다 받으면 화면 아래에 '📷 사진 앱에 저장' 한 줄. 누르고 '비디오 저장'을 고르면 끝, 임시 파일은 바로 지움
+  const doneBar = pend => {
+    let bar = document.getElementById('kw-savedone');
+    const j = pend[0];
+    if (!j || !document.body) { if (bar) bar.remove(); return; }
+    if (bar && bar.dataset.id === j.id) return;
+    if (bar) bar.remove();
+    bar = mk('div', 'position:fixed;left:10px;right:10px;bottom:calc(14px + env(safe-area-inset-bottom));z-index:2147483647;' +
+      'background:rgba(28,28,30,.97);color:#fff;padding:10px 12px;border-radius:14px;font:14px -apple-system,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.5)');
+    bar.id = 'kw-savedone';
+    bar.dataset.id = j.id;
+    const go = btn('📷 사진 앱에 저장', async b => {
+      b.textContent = '저장 화면 여는 중…';
+      if (await share(j)) { j.savedAt = Date.now(); await remove(j); toast('사진 앱에 저장했습니다 — 임시 파일은 지웠습니다'); }
+      else b.textContent = '📷 사진 앱에 저장';
+    }, '#0a84ff');
+    go.style.cssText += 'width:100%;margin-top:8px;padding:11px;font-size:15px;';
+    bar.append(mk('div', 'display:flex;gap:8px;align-items:center', mk('div', 'flex:1;word-break:break-all', `✓ 다 받았습니다${pend.length > 1 ? ` (${pend.length}개)` : ''}: ${fileName(j)}`),
+      btn('✕', () => bar.remove())), go, mk('div', 'color:#999;font-size:12px;margin-top:6px', '다음 화면에서 "비디오 저장"을 누르면 사진 앱에서 바로 볼 수 있습니다'));
+    document.body.appendChild(bar);
   };
   // 정리: 오래 방치된 작업, '임시 파일 모두 지우기'를 누른 뒤 남은 이 사이트 작업
   const tidyUp = async () => {
@@ -520,7 +544,7 @@
       const a = await newJob({ u: v.audioUrl, t: 'hls' });
       Object.assign(a, { name: j.name + ' (소리)', audioOnly: true, src: c.u + '#audio-pair' });
       start(a);
-    } else toast(`${v && v.h ? v.h + 'p로 ' : ''}받기 시작 — 다 받으면 Downloads 폴더에 자동 저장`);
+    } else toast(`${v && v.h ? v.h + 'p로 ' : ''}받기 시작 — 다 받으면 ${SS.saveTo === 'files' ? 'Downloads 폴더에 자동 저장' : '사진 앱에 저장할 수 있습니다'}`);
   };
 
   // ================= 7. 이 페이지의 영상 찾기 =================
@@ -604,11 +628,33 @@
     picking = true;
     if (b) b.textContent = '⬇ …';
     const best = bestOf(await listing());
-    if (!best) { picking = false; toast('받을 영상을 찾지 못함 → 영상을 먼저 재생한 뒤 다시 누르세요'); return openPanel(); }
-    try { await begin(best.c, best.p, best.p && best.p.master ? pickVariant(best.p.variants) : null); }
-    catch (e) { toast('받을 수 없음: ' + e.message); openPanel(); }
     picking = false;
     refresh();
+    if (!best) { toast('받을 영상을 찾지 못함 → 영상을 먼저 재생한 뒤 다시 누르세요'); return openPanel(); }
+    qualitySheet(best.c, best.p);
+  };
+  // 화질 고르기 (한 번 누르면 바로 받기 시작). ★ = 설정한 기본 화질
+  const qualitySheet = (c, p) => {
+    const old = document.getElementById('kw-savepick'); if (old) old.remove();
+    const go = (label, fn, main) => btn(label, async () => { wrap.remove(); try { await fn(); } catch (e) { toast('받을 수 없음: ' + e.message); } refresh(); }, main ? '#0a84ff' : '');
+    const list = mk('div', 'display:flex;flex-direction:column;gap:8px;margin-top:10px');
+    if (p && p.master) {
+      const def = pickVariant(p.variants);
+      [def, ...p.variants.filter(v => v !== def)].forEach(v => {
+        const est = estimate(p, v);
+        list.appendChild(go(`${v === def ? '★ ' : ''}${v.h ? v.h + 'p' : '화질 ' + MB(v.bw / 8) + '/초'}${est ? '  ·  약 ' + MB(est) : ''}`, () => begin(c, p, v), v === def));
+      });
+    } else list.appendChild(go(`영상 받기${p && p.dur ? '  ·  ' + fmtT(p.dur) : ''}`, () => begin(c, p, null), true));
+    if (c.t !== 'file') list.appendChild(go('🎵 소리만 받기', () => beginAudio(c, p)));
+    list.querySelectorAll('button').forEach(b => { b.style.cssText += 'width:100%;padding:13px;font-size:16px;text-align:left;'; });
+    const sheet = mk('div', 'position:absolute;left:0;right:0;bottom:0;background:#1c1c1e;color:#fff;border-radius:16px 16px 0 0;' +
+      'padding:16px 16px calc(18px + env(safe-area-inset-bottom));font:14px -apple-system,sans-serif',
+      mk('div', 'display:flex;align-items:center', mk('div', 'flex:1;font:700 17px -apple-system,sans-serif', '어떤 화질로 받을까요?'), btn('닫기', () => wrap.remove())),
+      mk('div', 'color:#999;font-size:12px;margin-top:4px;word-break:break-all', videoTitle()), list);
+    const wrap = mk('div', 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.5)', sheet);
+    wrap.id = 'kw-savepick';
+    wrap.addEventListener('click', e => { if (e.target === wrap) wrap.remove(); });
+    document.body.appendChild(wrap);
   };
 
   // ================= 8. 화면 =================
@@ -654,8 +700,9 @@
   const share = async j => {
     const blob = await prepare(j);
     const f = new File([blob], fileName(j), { type: blob.type });
-    if (!navigator.canShare || !navigator.canShare({ files: [f] })) return toast('이 기기에서는 공유로 저장할 수 없음 → "다시 저장" 사용');
-    navigator.share({ files: [f], title: j.name }).catch(e => { if (e.name !== 'AbortError') toast('공유 실패: ' + e.message); });
+    if (!navigator.canShare || !navigator.canShare({ files: [f] })) { toast('이 기기에서는 공유로 저장할 수 없음 → 파일 앱에 저장'); return false; }
+    try { await navigator.share({ files: [f], title: j.name }); return true; }   // 공유 화면에서 무언가를 고르면 true
+    catch (e) { if (e.name !== 'AbortError') toast('저장 실패: ' + e.message); return false; }
   };
 
   let panel = null, lastSig = '';
@@ -681,7 +728,8 @@
     const acts = mk('div', 'display:flex;gap:6px;flex-wrap:wrap;margin-top:4px');
     if (j.state === 'done') {
       prepare(j);
-      acts.append(btn(j.savedAt ? '💾 다시 저장' : '💾 Downloads에 저장', () => saveToFiles(j), '#0a84ff'), btn('공유', () => share(j)),
+      acts.append(btn('📷 사진 앱에 저장', async () => { if (await share(j)) { j.savedAt = Date.now(); await remove(j); } }, SS.saveTo === 'photos' ? '#0a84ff' : ''),
+        btn(j.savedAt ? '📁 다시 저장' : '📁 Downloads에 저장', () => saveToFiles(j), SS.saveTo === 'files' ? '#0a84ff' : ''),
         btn('임시 파일 지우기', () => remove(j), '#5a1f1f'));
     } else {
       if (j.state !== 'queue') acts.append(j.state === 'run' ? btn('멈춤', () => pause(j)) : btn(j.state === 'error' ? '다시 시도' : '계속', () => start(j), '#0a84ff'));
@@ -793,9 +841,16 @@
         btn('지금 지우기', async () => { for (const j of saved) await remove(j); })) : null,
       fold('settings', '⚙ 받기 설정 · 정리', [
       H('설정 (모든 사이트)'),
+      (() => {
+        const row = mk('div', 'display:flex;gap:6px;flex-wrap:wrap;margin-top:6px');
+        [['photos', '📷 사진 앱'], ['files', '📁 파일 앱 (Downloads)']].forEach(([d, t]) =>
+          row.appendChild(btn((SS.saveTo === d ? '✓ ' : '') + t, () => { SS.saveTo = d; saveSet(); refresh(true); }, SS.saveTo === d ? '#0a84ff' : '')));
+        return mk('div', 'padding:8px 0;border-top:1px solid #333', mk('div', '', '다 받은 영상을 둘 곳'),
+          mk('div', 'color:#999;font-size:12px;margin-top:2px', '사진 앱: 바로 보기 가장 쉬움 · 파일 앱: Downloads 폴더'), row);
+      })(),
       qualityRow(),
-      toggle('oneTap', '⬇ 한 번 누르면 바로 받기', '끄면 누를 때마다 화질을 고르는 화면이 열림'),
-      toggle('autoSave', '다 받으면 자동 저장', 'Safari가 "다운로드할까요?"를 물으면 다운로드'),
+      toggle('oneTap', '⬇ 누르면 화질 고르기 창', '끄면 ⬇를 누를 때 전체 받기 화면이 열림'),
+      toggle('autoSave', '파일 앱일 때 자동 저장', 'Safari가 "다운로드할까요?"를 물으면 다운로드'),
       toggle('autoClean', '저장 후 임시 파일 자동 삭제', '저장하고 10분 뒤 Safari 안에 쌓인 조각을 지움 (폰 공간 확보)'),
       guide('📁 저장 폴더 지정하기', [
         'iPhone 설정 → Apps → Safari → Downloads 에서 폴더를 고릅니다.',

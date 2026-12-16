@@ -88,7 +88,7 @@ const serve = (route, file, req, cors, range = true) => {
   await p.addInitScript(() => {
     window.__kwSaveCleanMs = 4000;
     // 이 시험은 '파일 앱에 저장' 방식 (영상보기 방식은 pw_library.js)
-    if (!localStorage.getItem('gm:saveSet')) localStorage.setItem('gm:saveSet', JSON.stringify('{"dest":"files"}'));   // 저장 후 임시 파일 자동 삭제를 4초로 (실제 10분)
+    if (!localStorage.getItem('gm:saveSet')) localStorage.setItem('gm:saveSet', JSON.stringify('{"saveTo":"files"}'));   // 저장 후 임시 파일 자동 삭제를 4초로 (실제 10분)
     window.GM = {
       getValue: async (k, d) => { const v = localStorage.getItem('gm:' + k); return v === null ? d : JSON.parse(v); },
       setValue: async (k, v) => localStorage.setItem('gm:' + k, JSON.stringify(v)),
@@ -108,7 +108,15 @@ const serve = (route, file, req, cors, range = true) => {
   const enc = encodeURIComponent;
   const panelText = () => p.evaluate(() => (document.getElementById('kw-savepanel') || {}).innerText || '');
   const tap = txt => p.evaluate(t => { const x = [...document.querySelectorAll('#kw-savepanel button')].find(b => b.textContent.startsWith(t)); if (!x) return false; x.click(); return true; }, txt);
-  const press = () => p.evaluate(() => document.getElementById('kw-save').click());          // ⬇ 한 번 누름
+  // ⬇ 누름 → 화질 고르기 창에서 첫 번째(★ 기본 화질)를 누름
+  const press = async () => {
+    await p.evaluate(() => document.getElementById('kw-save').click());
+    for (let i = 0; i < 30; i++) {
+      const ok = await p.evaluate(() => { const b = document.querySelector('#kw-savepick button:not(:first-child)'); const all = [...document.querySelectorAll('#kw-savepick button')].filter(x => x.textContent !== '닫기'); if (!all.length) return false; window.__pickText = all.map(x => x.textContent).join(' | '); all[0].click(); return true; });
+      if (ok) return;
+      await p.waitForTimeout(200);
+    }
+  };
   const open = async () => { await p.evaluate(() => document.dispatchEvent(new Event('kw-open-save'))); await p.waitForTimeout(1200); };
   const close = () => p.evaluate(() => { const x = document.getElementById('kw-savepanel'); if (x) x.remove(); });
   // 다 받으면 저절로 저장(다운로드)되는지: fn 실행 후 다운로드를 기다림
@@ -129,6 +137,7 @@ const serve = (route, file, req, cors, range = true) => {
   await load('src=' + enc('https://cdn.test/hls/master.m3u8'));
   console.log('button:', await p.evaluate(() => (document.getElementById('kw-save') || {}).textContent));
   s = await autoSaved('A', press);
+  console.log('A picker:', await p.evaluate(() => window.__pickText));
   console.log('A one tap → auto saved:', s.ok, '|', s.ok ? probe(s.f) : s.err);
   await open();
   let t = await panelText();
@@ -246,6 +255,17 @@ const serve = (route, file, req, cors, range = true) => {
   const jName = 'fmt=' + await p.evaluate(async () => { const r = indexedDB.open('kw-save'); await new Promise(x => { r.onsuccess = x; }); return new Promise(res => { const q = r.result.transaction('jobs').objectStore('jobs').getAll(); q.onsuccess = () => res(q.result.map(j => j.fmt).join()); }); });
   console.log('J no mux:', s.ok, jName, '|', s.ok ? probe(s.f) : s.err);
   await close(); await cleanAll();
+  // P. '사진 앱' 방식: 다 받으면 아래 띠 → '📷 사진 앱에 저장' 한 번 → 공유 화면(비디오 저장) → 임시 파일 삭제
+  await p.evaluate(() => localStorage.setItem('gm:saveSet', JSON.stringify('{"saveTo":"photos"}')));
+  await load('src=' + enc('https://cdn.test/hls/v240/index.m3u8'));
+  await p.evaluate(() => { navigator.canShare = () => true; navigator.share = async d => { window.__shared = d.files.map(f => f.name + ':' + f.type + ':' + f.size).join(); }; });
+  await press();
+  let bar = false;
+  for (let i = 0; i < 40 && !bar; i++) { bar = await p.evaluate(() => !!document.getElementById('kw-savedone')); if (!bar) await p.waitForTimeout(400); }
+  const barText = await p.evaluate(() => (document.getElementById('kw-savedone') || {}).innerText || '');
+  await p.evaluate(() => [...document.querySelectorAll('#kw-savedone button')].find(b => /사진 앱에 저장/.test(b.textContent)).click());
+  await p.waitForTimeout(1500);
+  console.log('P photos bar:', bar, /사진 앱에 저장/.test(barText), '| shared:', await p.evaluate(() => window.__shared), '| jobs left:', await jobsLeft());
   console.log('errors:', JSON.stringify(errors));
   await ctx.close(); if (b) await b.close();
 })();

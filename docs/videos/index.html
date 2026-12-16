@@ -202,8 +202,8 @@ let playing = null, url = '', lastSave = 0;
 // 영상 주소: 이 페이지의 서비스 워커가 저장 공간에서 필요한 부분만 꺼내 줌 (v/영상ID) → 큰 영상도 메모리를 적게 씀
 // 서비스 워커가 아직 준비되지 않았으면 예전 방식(파일 통째로)
 const BIG = 80 << 20;   // 이보다 큰 영상은 파일 통째로 재생하지 않음 (iPhone 메모리)
+// (서비스 워커로 큰 영상을 건네는 방식은 iPhone에서 메모리 문제로 페이지가 꺼져 쓰지 않음 → 조각 재생기 또는 작은 영상만)
 const srcOf = async m => {
-  if (navigator.serviceWorker && navigator.serviceWorker.controller) return 'v/' + encodeURIComponent(m.id);
   if ((m.size || 0) > BIG) return '';
   const b = await DB.file(m.id).catch(() => null);
   return b ? URL.createObjectURL(new Blob([b], { type: mime(m) })) : '';
@@ -356,7 +356,7 @@ async function play(m) {
   // 1순위: 조각 MP4 재생기 / 2순위: 서비스 워커 주소 / 3순위: 작은 영상만 파일 통째로
   if (await playMse(m, v).catch(() => false)) { url = v.src; v.play().catch(() => {}); return; }
   const src = await srcOf(m);
-  if (!src) { $('player').hidden = true; playing = null; return (m.size || 0) > BIG ? needSw() : alert('파일이 없습니다'); }
+  if (!src) { $('player').hidden = true; playing = null; return menu(m); }   // 여기서 못 보면 사진 앱·다른 앱으로
   url = src;
   v.src = url;
   v.addEventListener('loadedmetadata', () => { if (m.pos > 5 && m.dur && m.pos < m.dur - 10) v.currentTime = m.pos; }, { once: true });
@@ -474,13 +474,7 @@ async function makeThumb(m) {
 // 시작
 try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});   // 인터넷 없이도 열리게
-render().then(() => {   // 썸네일이 없는 영상은 서비스 워커가 준비된 뒤 하나씩 (한 번만)
-  if (!navigator.serviceWorker) return;
-  navigator.serviceWorker.ready.then(() => setTimeout(async () => {
-    if (!navigator.serviceWorker.controller) return;
-    for (const m of items.filter(x => !x.thumb && !x.thumbTried && !x.audio)) { await makeThumb(m); await new Promise(r => setTimeout(r, 4000)); }
-  }, 1500));
-});
+render();
 if (window.opener) try { window.opener.postMessage({ kwLib: 'ready' }, '*'); } catch (e) {}
 </script>
 </body>
