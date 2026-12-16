@@ -217,20 +217,149 @@ const needSw = async () => {
   await navigator.serviceWorker.ready;
   location.reload();
 };
+// ---------- 조각 MP4 재생기 (MediaSource) ----------
+// 받은 영상은 '조각 MP4'(머리 + 수 초짜리 조각들)라서, 저장 공간에서 지금 볼 부분의 조각만 꺼내 플레이어에 넣을 수 있음.
+// → 큰 영상도 메모리를 조금만 쓰고, iPhone 플레이어의 범위 요청 방식과 상관없이 재생·이동 가능
+const MSClass = window.ManagedMediaSource || window.MediaSource;
+const bytes = async (blob, a, b) => new Uint8Array(await blob.slice(a, b).arrayBuffer());
+const u32 = (d, o) => d[o] * 16777216 + (d[o + 1] << 16) + (d[o + 2] << 8) + d[o + 3];
+const tag = (d, o) => String.fromCharCode(d[o], d[o + 1], d[o + 2], d[o + 3]);
+const boxes = (d, from, to, fn) => {
+  for (let p = from; p + 8 <= to;) {
+    let size = u32(d, p), h = 8;
+    if (size === 1) { size = u32(d, p + 8) * 4294967296 + u32(d, p + 12); h = 16; } else if (size === 0) size = to - p;
+    if (size < 8) return;
+    fn(tag(d, p + 4), p + h, p + size);
+    p += size;
+  }
+};
+const hex2 = n => n.toString(16).padStart(2, '0');
+// 머리(moov)에서 트랙 정보: 번호 → { 시간 단위, 종류 }, 코덱 이름
+function readMoov(d, from, to) {
+  const tracks = {}, codecs = [];
+  boxes(d, from, to, (t, a, b) => {
+    if (t !== 'trak') return;
+    let id = 0, scale = 0, kind = '', codec = '';
+    const walk = (x, y) => boxes(d, x, y, (t2, a2, b2) => {
+      if (t2 === 'tkhd') id = u32(d, a2 + (d[a2] === 1 ? 20 : 12));
+      else if (t2 === 'mdhd') scale = u32(d, a2 + (d[a2] === 1 ? 20 : 12));
+      else if (t2 === 'hdlr') kind = tag(d, a2 + 8);
+      else if (t2 === 'stsd') boxes(d, a2 + 8, b2, (t3, a3, b3) => {
+        if (/^(avc1|avc3)$/.test(t3)) boxes(d, a3 + 78, b3, (t4, a4) => { if (t4 === 'avcC') codec = `avc1.${hex2(d[a4 + 1])}${hex2(d[a4 + 2])}${hex2(d[a4 + 3])}`; });
+        else if (t3 === 'mp4a') codec = 'mp4a.40.2';
+        else if (/^(hvc1|hev1)$/.test(t3)) codec = 'hvc1.1.6.L93.B0';
+      });
+      else if (/^(mdia|minf|stbl)$/.test(t2)) walk(a2, b2);
+    });
+    walk(a, b);
+    if (id) tracks[id] = { scale: scale || 90000, kind };
+    if (codec) codecs.push(codec);
+  });
+  return { tracks, codecs };
+}
+// 영상 안의 조각 위치·시간 목록 (한 번 만들어 영상 정보에 저장)
+async function fragIndex(m, blob) {
+  if (m.ix && m.ix.size === blob.size) return m.ix;
+  const size = blob.size, list = [];
+  let init = 0, info = null, p = 0;
+  while (p + 8 <= size) {
+    const h = await bytes(blob, p, Math.min(size, p + 16));
+    let s = u32(h, 0);
+    const t = tag(h, 4);
+    if (s === 1) s = u32(h, 8) * 4294967296 + u32(h, 12); else if (s === 0) s = size - p;
+    if (s < 8) break;
+    if (t === 'moov') { const d = await bytes(blob, p, p + s); info = readMoov(d, 8, s); init = p + s; }
+    else if (t === 'moof') {
+      if (!info) return null;
+      const d = await bytes(blob, p, p + s);
+      let time = null;
+      boxes(d, 8, s, (t2, a2, b2) => {
+        if (t2 !== 'traf') return;
+        let id = 0, dt = null;
+        boxes(d, a2, b2, (t3, a3) => {
+          if (t3 === 'tfhd') id = u32(d, a3 + 4);
+          else if (t3 === 'tfdt') dt = d[a3] === 1 ? u32(d, a3 + 4) * 4294967296 + u32(d, a3 + 8) : u32(d, a3 + 4);
+        });
+        const tr = info.tracks[id];
+        if (dt !== null && tr && (time === null || tr.kind === 'vide')) time = dt / tr.scale;
+      });
+      list.push([p, 0, time || 0]);
+    }
+    p += s;
+  }
+  if (!info || !list.length) return null;   // 조각 MP4가 아님
+  list.forEach((f, i) => { f[1] = i + 1 < list.length ? list[i + 1][0] : size; });
+  const video = Object.values(info.tracks).some(t => t.kind === 'vide');
+  m.ix = { size, init, list, codecs: info.codecs, video };
+  DB.put(m).catch(() => {});
+  return m.ix;
+}
+let session = null;   // 지금 재생 중인 영상의 조각 공급 (닫거나 다른 영상을 열면 끝냄)
+async function playMse(m, v) {
+  const no = why => { playMse.why = why; return false; };   // 조각 재생기를 못 쓴 이유 (문제 확인용)
+  if (!MSClass) return no('no MediaSource');
+  const blob = await DB.file(m.id).catch(() => null);
+  if (!blob) return no('no file');
+  const ix = await fragIndex(m, blob).catch(e => no('index: ' + e.message));
+  if (!ix) return no(playMse.why || 'not fragmented');
+  const type = `${ix.video ? 'video' : 'audio'}/mp4; codecs="${ix.codecs.join(', ')}"`;
+  if (!MSClass.isTypeSupported(type)) return no('unsupported ' + type);
+  const ms = new MSClass(), stop = new AbortController(), on = (el, ev, fn) => el.addEventListener(ev, fn, { signal: stop.signal });
+  session = { stop: () => { stop.abort(); try { URL.revokeObjectURL(v.src); } catch (e) {} } };
+  v.disableRemotePlayback = true;   // iPhone의 ManagedMediaSource에 필요
+  v.src = URL.createObjectURL(ms);
+  await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+  const sb = ms.addSourceBuffer(type);
+  const last = ix.list[ix.list.length - 1];
+  try { ms.duration = m.dur || last[2] + 10; } catch (e) {}
+  const idle = () => (sb.updating ? new Promise(r => sb.addEventListener('updateend', r, { once: true })) : Promise.resolve());
+  const append = async buf => { await idle(); await new Promise((res, rej) => { sb.addEventListener('updateend', res, { once: true }); sb.addEventListener('error', rej, { once: true }); sb.appendBuffer(buf); }); };
+  const trim = async () => { const t = v.currentTime; if (sb.buffered.length && sb.buffered.start(0) < t - 30) { await idle(); sb.remove(0, t - 30); await idle(); } };
+  await append(await bytes(blob, 0, ix.init));
+  const at = t => { let i = 0; while (i + 1 < ix.list.length && ix.list[i + 1][2] <= t) i++; return i; };
+  const ahead = () => { const t = v.currentTime, b = sb.buffered; for (let i = 0; i < b.length; i++) if (b.start(i) <= t + 0.5 && t < b.end(i)) return b.end(i) - t; return 0; };
+  let next = at(m.pos > 5 && m.dur && m.pos < m.dur - 10 ? m.pos : 0), gen = 0, busy = false;
+  const pump = async () => {
+    if (busy || stop.signal.aborted) return;
+    busy = true;
+    const my = gen;
+    try {
+      while (my === gen && !stop.signal.aborted && next < ix.list.length && ahead() < 60) {
+        let e = next;   // 4MB 안팎씩 묶어 넣음
+        while (e + 1 < ix.list.length && ix.list[e + 1][1] - ix.list[next][0] <= (4 << 20)) e++;
+        const buf = await bytes(blob, ix.list[next][0], ix.list[e][1]);
+        if (my !== gen || stop.signal.aborted) break;
+        try { await append(buf); } catch (err) { await trim().catch(() => {}); try { await append(buf); } catch (e2) { break; } }
+        next = e + 1;
+        await trim().catch(() => {});
+      }
+      if (next >= ix.list.length && my === gen && ms.readyState === 'open') { await idle(); try { ms.endOfStream(); } catch (e) {} }
+    } finally { if (my === gen) busy = false; }
+  };
+  on(v, 'timeupdate', pump);
+  on(v, 'seeking', () => { if (ahead() > 0) return; gen++; busy = false; next = at(v.currentTime); pump(); });
+  if (window.ManagedMediaSource) on(ms, 'startstreaming', pump);
+  const start = m.pos > 5 && m.dur && m.pos < m.dur - 10 ? m.pos : 0;
+  await pump();
+  if (start) v.currentTime = start;
+  return true;
+}
 async function play(m) {
-  const src = await srcOf(m);
-  if (!src) return (m.size || 0) > BIG ? needSw() : alert('파일이 없습니다');
   const v = $('video');
+  if (session) { session.stop(); session = null; }
   if (url && url.startsWith('blob:')) URL.revokeObjectURL(url);
-  url = src;
+  url = '';
   playing = m;
   $('ptitle').textContent = m.name;
   $('player').hidden = false;
+  v.addEventListener('loadedmetadata', () => { if (!m.dur && isFinite(v.duration)) { m.dur = v.duration; DB.put(m); } }, { once: true });
+  // 1순위: 조각 MP4 재생기 / 2순위: 서비스 워커 주소 / 3순위: 작은 영상만 파일 통째로
+  if (await playMse(m, v).catch(() => false)) { url = v.src; v.play().catch(() => {}); return; }
+  const src = await srcOf(m);
+  if (!src) { $('player').hidden = true; playing = null; return (m.size || 0) > BIG ? needSw() : alert('파일이 없습니다'); }
+  url = src;
   v.src = url;
-  v.addEventListener('loadedmetadata', () => {
-    if (!m.dur && isFinite(v.duration)) { m.dur = v.duration; DB.put(m); }
-    if (m.pos > 5 && m.dur && m.pos < m.dur - 10) v.currentTime = m.pos;
-  }, { once: true });
+  v.addEventListener('loadedmetadata', () => { if (m.pos > 5 && m.dur && m.pos < m.dur - 10) v.currentTime = m.pos; }, { once: true });
   v.play().catch(() => {});
 }
 // 재생할 수 없을 때: 이유와 다른 방법 안내 (페이지가 멈추지 않게 영상을 내려놓음)
@@ -238,6 +367,7 @@ $('video').addEventListener('error', () => {
   const v = $('video'), m = playing;
   if (!m || !v.getAttribute('src')) return;
   const code = v.error ? v.error.code : 0;
+  if (session) { session.stop(); session = null; }
   v.removeAttribute('src'); v.load();
   $('player').hidden = true; playing = null;
   sheet('이 영상을 Safari에서 재생하지 못함', `오류 ${code} · ${m.name}`, [
@@ -249,7 +379,7 @@ const savePos = () => { if (playing) { const v = $('video'); playing.pos = v.end
 $('video').addEventListener('timeupdate', () => { if (Date.now() - lastSave > 5000) { lastSave = Date.now(); savePos(); } });
 $('video').addEventListener('pause', savePos);
 $('video').addEventListener('ended', savePos);
-$('pclose').addEventListener('click', () => { const v = $('video'); v.pause(); savePos(); v.removeAttribute('src'); v.load(); $('player').hidden = true; playing = null; render(); });
+$('pclose').addEventListener('click', () => { const v = $('video'); v.pause(); savePos(); if (session) { session.stop(); session = null; } v.removeAttribute('src'); v.load(); $('player').hidden = true; playing = null; render(); });
 
 // ---------- 길게 누름 메뉴 ----------
 function menu(m) {

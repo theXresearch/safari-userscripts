@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Save
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.15.3
+// @version      2026.12.15.4
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.user.js
@@ -24,7 +24,7 @@
   // 받은 조각은 이 사이트의 저장 공간(IndexedDB)에 차곡차곡 쌓음 → 메모리를 적게 쓰고, 중간에 끊겨도 이어받기
   // 다 받으면 조각을 한 파일로 묶어 '파일에 저장'(파일 앱 → 다운로드) 또는 '공유'(사진 앱에 저장 등)
   const ROOT = document.documentElement;
-  const VERSION = '2026.12.15.3';
+  const VERSION = '2026.12.15.4';
   ROOT.dataset.kwVerSave = VERSION;   // web-main ⚙ '업데이트 확인'용
   // 🎬 영상보기 페이지 (받은 영상 목록·재생). 이 페이지에서는 받기 기능을 쓰지 않음
   const LIB = window.__kwLib || 'https://thexresearch.github.io/Tarrot/videos/';
@@ -381,7 +381,11 @@
     running.delete(j.id);
     if (!running.size) wake(false);
     await save(j);
-    if (j.state === 'done') { addHistory(j); toast(`받기 완료: ${fileName(j)}`); afterDone(); }
+    if (j.state === 'done') {
+      // 받기 시작할 때 페이지 제목이 아직 준비되지 않았던 경우: 같은 페이지면 지금 제목으로 다시 이름 붙임
+      if (j.page === location.href && !j.audioOnly && /무료\s*다시보기|영화,\s*드라마/.test(j.name)) { j.name = videoTitle(); await save(j); }
+      addHistory(j); toast(`받기 완료: ${fileName(j)}`); afterDone();
+    }
     noteSite();
     refresh();
     startNext();
@@ -502,13 +506,17 @@
       try { t = find(JSON.parse(s.textContent)); } catch (e) {}
       if (t) break;
     }
-    t = t || meta('og:title') || meta('twitter:title');
-    if (!t) { const h = document.querySelector('h1'); t = h ? h.textContent.trim() : ''; }
-    t = t || document.title;
+    // 사이트 공통 소개 문구(예: '별별티비 - 영화, 드라마, 예능 … 무료 다시보기')는 영상 제목이 아님 → 건너뜀
+    const generic = x => !x || /무료\s*다시보기|다시보기\s*사이트|영화,\s*드라마|watch\s+free|free\s+movies|^home$/i.test(x);
+    const head = () => { const h = document.querySelector('h1, h2, .title, [class*="title"]'); return h ? h.textContent.trim().slice(0, 150) : ''; };
+    t = [t, meta('og:title'), meta('twitter:title'), document.title, head()].find(x => x && !generic(x)) || t || document.title;
     const site = (meta('og:site_name') || location.hostname.replace(/^(www|m)\./, '').split('.')[0]).toLowerCase();
     // '제목 - 사이트' · '제목 | 사이트' 처럼 사이트 이름이 든 끝부분만 뺌 (제목 안의 '-'는 그대로: 예 ABC-123)
     t = t.replace(/\s+[-|–—·:]\s+([^-|–—·:]{1,60})$/, (all, tail) => (tail.toLowerCase().replace(/\s/g, '').includes(site.replace(/\s/g, '')) ||
       site.includes(tail.toLowerCase().replace(/\s/g, '')) ? '' : all));
+    // 회차 표시가 있으면 붙임 (같은 프로그램의 다른 회와 구분: 예 '… 2 261215화')
+    const ep = /회차\s*[:：]?\s*(?:제\s*)?(\d{1,8})\s*([화회])/.exec((document.body && document.body.innerText || '').slice(0, 20000));
+    if (ep && !t.includes(ep[1])) t += ` ${ep[1]}${ep[2]}`;
     return cleanName(t) || location.hostname;
   };
 
