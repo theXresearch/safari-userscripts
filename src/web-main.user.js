@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Main
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.23.3
+// @version      2026.12.23.4
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-main.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-main.user.js
@@ -297,7 +297,7 @@
   const NO_DARK = [];
 
   // ================= 설정 (영상 버튼 줄·🚫 줄의 ⚙, 모든 사이트 공통) =================
-  const VERSION = '2026.12.23.3';
+  const VERSION = '2026.12.23.4';
   const SET = { dark: true, copyFix: true, autoFs: true, pauseHidden: true };
   const SET_ITEMS = [
     ['dark', '다크 모드', 'iPhone이 다크 모드일 때 밝은 사이트를 어둡게'],
@@ -428,7 +428,7 @@
     L.push(ds.kwPage === 'off' ? [no, '이 사이트 실드: 꺼짐 (🚫 줄에서 켜기)'] : [ok, `실드 켜짐 · 막은 광고 창·이동 ${ds.kwStBlocked || 0}번`]);
     L.push(ds.kwAd ? [ok, `광고 차단 동작 중 · 지운 광고 ${ds.kwStAds || 0}개`] : [warn, 'Web AdBlock이 동작하지 않음 — 설치·켜짐 확인']);
     let sv = null; try { sv = JSON.parse(ds.kwSave || 'null'); } catch (e) {}
-    L.push(sv ? [ok, `영상 받기 동작 중 · 찾은 영상 주소 ${sv.found}개${sv.active ? ` · 받는 중 ${sv.active}개` : ''}${sv.mux ? '' : ' · MP4 변환기 없음(.ts로 저장)'}`]
+    L.push(sv ? [ok, `영상 받기 동작 중 · 찾은 영상 주소 ${sv.found}개${sv.active ? ` · 받는 중 ${sv.active}개` : ''}${sv.mux ? '' : ' · MP4 변환기 없음(재설치 필요)'}`]
       : [warn, 'Web Save가 동작하지 않음 — 설치·켜짐 확인']);
     if (v && v.readyState > 0) {
       L.push([ok, `영상 ${v.videoWidth}×${v.videoHeight}${isFinite(v.duration) ? ' · ' + fmtT(v.duration) : ' · 실시간'} · ${v.paused ? '멈춤' : '재생 중'} · ${prefs.speed}x`]);

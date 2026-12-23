@@ -6,7 +6,7 @@ const { execFileSync } = require('child_process');
 const S = n => fs.readFileSync(path.join(__dirname, '../src/', n), 'utf8');
 const FX = path.join(__dirname, 'fixtures/hls');
 if (!fs.existsSync(path.join(FX, 'fm/init.mp4'))) execFileSync('sh', [path.join(__dirname, 'make-hls.sh')]);
-const MUX = fs.readFileSync(require.resolve('mux.js/dist/mux-mp4.min.js'), 'utf8');
+const MUX = fs.readFileSync(path.join(__dirname, '../lib/mediabunny-1.66.8-kw.min.js'), 'utf8');   // MP4 변환기
 const OUT = path.join(__dirname, 'fixtures/out'); fs.mkdirSync(OUT, { recursive: true });
 const sha = b => crypto.createHash('sha1').update(b).digest('hex');
 const probe = f => {
@@ -175,7 +175,7 @@ const serve = (route, file, req, cors, range = true) => {
   await load('src=' + enc('https://cdn.test/hls/enc/index.m3u8'));
   await press();
   await p.waitForTimeout(1000);
-  await open(); await tap('멈춤'); await p.waitForTimeout(2000);
+  await open(); await tap('멈춤'); await p.waitForTimeout(500);
   const mid = await p.evaluate(() => (document.querySelector('[data-info]') || {}).textContent);
   slow = false;
   await load('src=' + enc('https://cdn.test/hls/enc/index.m3u8'));
@@ -249,12 +249,12 @@ const serve = (route, file, req, cors, range = true) => {
   console.log('I iframe media listed:', /조각 10개/.test(t), '| settings shown:', /기본 화질/.test(t) && /저장 폴더 지정/.test(t) && /받은 영상 모두 삭제/.test(t), '| history:', (t.match(/받은 기록 (\d+)개/) || [])[1]);
   await close();
 
-  // J. MP4 변환기(mux.js)를 못 불러온 경우 → .ts로 저장
+  // J. MP4 변환기를 못 불러온 경우 → .ts로 저장
   await load('src=' + enc('https://cdn.test/hls/v240/index.m3u8'), false);
   s = await autoSaved('J', press);
   await open();
   const jName = 'fmt=' + await p.evaluate(async () => { const r = indexedDB.open('kw-save'); await new Promise(x => { r.onsuccess = x; }); return new Promise(res => { const q = r.result.transaction('jobs').objectStore('jobs').getAll(); q.onsuccess = () => res(q.result.map(j => j.fmt).join()); }); });
-  console.log('J no mux:', s.ok, jName, '|', s.ok ? probe(s.f) : s.err);
+  console.log('J no converter:', s.ok, jName, '|', s.ok ? probe(s.f) : s.err);
   await close(); await cleanAll();
   // Q. 같은 창에서 다른 영화로 이동(새로고침 없음): 앞 영화(40초)를 받지 말고 지금 영화(20초)를 받아야 함
   await load('src=' + enc('https://cdn.test/hls/long.m3u8') + '&og=' + enc('천문'));
@@ -286,6 +286,8 @@ const serve = (route, file, req, cors, range = true) => {
   for (let i = 0; i < 40 && !bar; i++) { bar = await p.evaluate(() => !!document.getElementById('kw-savedone')); if (!bar) await p.waitForTimeout(400); }
   const barText = await p.evaluate(() => (document.getElementById('kw-savedone') || {}).innerText || '');
   await p.evaluate(() => [...document.querySelectorAll('#kw-savedone button')].find(b => /사진 앱에 저장/.test(b.textContent)).click());
+  await p.waitForTimeout(1000);
+  await p.evaluate(() => [...document.querySelectorAll('#kw-savedone button')].find(b => /저장됨/.test(b.textContent)).click());   // 사진 앱에 들어갔다고 확인해야 지움
   await p.waitForTimeout(1500);
   console.log('P photos bar:', bar, /사진 앱에 저장/.test(barText), '| shared:', await p.evaluate(() => window.__shared), '| jobs left:', await jobsLeft());
   console.log('errors:', JSON.stringify(errors));

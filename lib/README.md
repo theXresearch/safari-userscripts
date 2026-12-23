@@ -4,4 +4,4 @@
 web-save가 쓰는 기능만 골라 묶은 것. 소스는 위 저장소의 1.66.8 / npm `mediabunny@1.66.8`.
 `KwMediaLoad()`를 부를 때만 실행됨 (모든 페이지에서 미리 실행하지 않도록).
 
-다시 만들기: `npm i mediabunny@1.66.8 esbuild && node tools/build-lib.js` → 새 태그(lib-버전)를 붙여 push → web-save의 `@require` 주소 변경
+다시 만들기: `npm i mediabunny@1.66.8 esbuild && node tools/build-lib.js` → main에 push → web-save `@require` 주소의 커밋 번호를 그 커밋으로 변경

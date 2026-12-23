@@ -105,4 +105,4 @@ GitHub에 올리면(push) 자동으로 시험이 돌아갑니다(`.github/workfl
 - SponsorBlock k-익명 조회: https://github.com/ajayyy/SponsorBlock/wiki/K-Anonymity
 - 광고 일정 미리 빼기(json-prune 방식): uBlock Origin / AdGuard YouTube 규칙
 - 원래 음성 고정: Greasy Fork "YouTube Original Audio Priority"
-- HLS → MP4 변환: [mux.js](https://github.com/videojs/mux.js) (Apache-2.0, `@require`로 불러옴). 받기 방식은 Momo707577045/m3u8-downloader, Greasy Fork "StreamGrabber" 참고
+- MP4로 합치기·검사: [Mediabunny](https://github.com/Vanilagy/mediabunny) (MPL-2.0, 필요한 기능만 묶어 `lib/`에 두고 `@require`로 불러옴). 받기 방식은 Momo707577045/m3u8-downloader, Greasy Fork "StreamGrabber" 참고

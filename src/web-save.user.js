@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         Web Save
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.23.3
+// @version      2026.12.23.4
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.user.js
-// @description  일반 사이트 영상 내려받기 (데이터 없이 나중에 보기): ⬇ 한 번 → 기본 화질(1080p)로 받아 영상 제목 그대로 Downloads 폴더(파일 앱)에 저장, 저장 후 임시 파일 자동 삭제 / 🎵 소리만 받기, 다른 화질 선택, M3U8(HLS)·MP4, 암호화(AES-128) 해독, MP4 변환, 이어받기, 차례 받기, 공간 확인, 임시 파일·받은 영상 모두 지우기, 받은 기록
+// @description  일반 사이트 영상 내려받기 (데이터 없이 나중에 보기): ⬇ 한 번 → 기본 화질(1080p)로 받아 영상 제목 그대로 Downloads 폴더(파일 앱)에 저장, 저장 후 임시 파일 자동 삭제 / 🎵 소리만 받기, 다른 화질 선택, M3U8(HLS)·MP4, 암호화(AES-128) 해독, 영상·소리를 MP4 한 개로 합치고 저장 전 검사, 주소 만료 자동 복구, 이어받기, 차례 받기, 공간 확인, 임시 파일·받은 영상 모두 지우기, 받은 기록
 // @match        *://*/*
 // @exclude      *://*.youtube.com/*
 // @run-at       document-end
@@ -13,9 +13,9 @@
 // @grant        GM.xmlHttpRequest
 // @grant        GM.getValue
 // @grant        GM.setValue
-// @require      https://cdn.jsdelivr.net/npm/mux.js@6.3.0/dist/mux-mp4.min.js
+// @require      https://cdn.jsdelivr.net/gh/theXresearch/safari-userscripts@1872a596945debe871ae93a2aca0dc5b03561054/lib/mediabunny-1.66.8-kw.min.js
 // ==/UserScript==
-/* global muxjs */
+/* global KwMediaLoad */
 (function () {
   'use strict';
   if (window.top !== window.self) return;
@@ -24,16 +24,18 @@
   // 받은 조각은 이 사이트의 저장 공간(IndexedDB)에 차곡차곡 쌓음 → 메모리를 적게 쓰고, 중간에 끊겨도 이어받기
   // 다 받으면 조각을 한 파일로 묶어 '파일에 저장'(파일 앱 → 다운로드) 또는 '공유'(사진 앱에 저장 등)
   const ROOT = document.documentElement;
-  const VERSION = '2026.12.23.3';
+  const VERSION = '2026.12.23.4';
   ROOT.dataset.kwVerSave = VERSION;   // web-main ⚙ '업데이트 확인'용
-  const CONCURRENCY = 4;                 // 동시에 받는 조각 수
+  const MAX_PARALLEL = 8, MIN_PARALLEL = 2;   // 동시에 받는 조각 수 (서버가 버거워하면 줄이고, 잘 되면 다시 늘림)
   const CHUNK = 4 << 20;                 // 일반 영상 파일은 4MB씩
-  // MP4 변환기 (mux.js: mux-mp4 판은 muxjs.Transmuxer, 전체 판은 muxjs.mp4.Transmuxer)
-  const Muxer = () => (typeof muxjs === 'undefined' ? null : (muxjs.mp4 && muxjs.mp4.Transmuxer) || muxjs.Transmuxer || null);
-  const hasMux = () => !!Muxer();
+  // MP4 변환기 (Mediabunny). 실제로 쓸 때 한 번만 켬
+  let lib = null;
+  const hasConv = () => typeof KwMediaLoad === 'function';
+  const conv = () => lib || (lib = KwMediaLoad());
 
   // ================= 1. 저장 공간 (IndexedDB) =================
-  // jobs: 받기 작업 정보 / parts: [작업ID, 순번] → 조각(Blob). 순번 -1 = 영상 머리(init)
+  // jobs: 받기 작업 정보 / parts: [작업ID, 순번] → 받은 조각 그대로(Blob). 순번 -1, -2 … = 영상 머리(init)
+  //                          [작업ID + ':o', 순번] → 합쳐서 만든 완성 MP4
   let noBlob = false;
   const DB = (() => {
     let opening = null;
@@ -50,7 +52,7 @@
       t.oncomplete = () => res(out);
       t.onerror = t.onabort = () => rej(t.error || new Error('저장 실패'));
     }));
-    const span = id => IDBKeyRange.bound([id, -1], [id, Infinity]);
+    const span = id => IDBKeyRange.bound([id, -Infinity], [id, Infinity]);
     return {
       putJob: j => tx('jobs', 'readwrite', s => s.put(j)),
       jobs: () => tx('jobs', 'readonly', s => s.getAll()),
@@ -63,7 +65,13 @@
         const buf = await blob.arrayBuffer();
         return tx('parts', 'readwrite', s => s.put(buf, [id, i]));
       },
-      parts: id => tx('parts', 'readonly', s => s.getAll(span(id))),
+      // withKeys: [[순번, 조각]] (비공개 탭에서는 조각이 바이트 배열)
+      parts: async (id, withKeys) => {
+        const v = await tx('parts', 'readonly', s => s.getAll(span(id)));
+        return withKeys ? (await tx('parts', 'readonly', s => s.getAllKeys(span(id)))).map((k, i) => [k[1], v[i]]) : v;
+      },
+      part: (id, i) => tx('parts', 'readonly', s => s.get([id, i])),
+      keys: id => tx('parts', 'readonly', s => s.getAllKeys(span(id))).then(ks => ks.map(k => k[1])),
       delParts: id => tx('parts', 'readwrite', s => s.delete(span(id)))
     };
   })();
@@ -83,6 +91,7 @@
       onerror: () => rej(new Error('네트워크 오류')), ontimeout: () => rej(new Error('시간 초과'))
     });
   });
+  const httpError = status => Object.assign(new Error('서버 응답 ' + status), { status });
   // job.net: 'page' | 'gm' (처음 막힌 뒤로는 바로 GM)
   // onChunk가 있으면 서버가 이어받기를 지원하지 않을 때(200) 4MB씩 나눠 넘김 (큰 파일을 한 번에 메모리에 올리지 않음)
   const getBin = async (job, url, br, onChunk) => {
@@ -91,7 +100,7 @@
       let r;
       try { r = await fetch(url, { headers, cache: 'no-store' }); } catch (e) { r = null; }
       if (r) {
-        if (!r.ok) throw new Error('서버 응답 ' + r.status + (r.status === 403 ? ' (주소 유효 시간이 지났을 수 있음 → 영상을 다시 재생 후 받기)' : ''));
+        if (!r.ok) throw httpError(r.status);
         const range = r.headers.get('content-range') || '';
         if (onChunk && r.status === 200 && r.body && r.body.getReader) {
           const rd = r.body.getReader();
@@ -109,18 +118,21 @@
       job.net = 'gm';
     }
     const g = await gmGet(url, headers);
-    if (g.status >= 400) throw new Error('서버 응답 ' + g.status);
+    if (g.status >= 400) throw httpError(g.status);
     return g;
   };
   const getText = async (url, job = {}) => new TextDecoder().decode((await getBin(job, url)).buf);
   const join = (arr, size) => { const o = new Uint8Array(size); let p = 0; arr.forEach(a => { o.set(a, p); p += a.length; }); return o; };
   // 실패하면 1·2·4초 뒤 다시 (화면이 꺼져 멈춘 동안의 실패는 횟수에 넣지 않고, 화면이 켜지면 다시)
+  const slower = job => { job.par = Math.max(MIN_PARALLEL, Math.floor((job.par || MAX_PARALLEL) / 2)); job.good = 0; };
   const retry = async (job, fn) => {
     for (let i = 0; ; i++) {
       if (job.state !== 'run') throw new Error('멈춤');
       try { return await fn(); } catch (e) {
         if (!visible()) { await untilVisible(); i--; continue; }
-        if (i >= 3 || /서버 응답 4/.test(e.message)) throw e;
+        const busy = e.status === 429 || e.status === 503 || !e.status;      // 서버가 버거움·끊김 → 동시에 받는 수를 줄이고 다시
+        if (busy) slower(job);
+        if (i >= (e.status === 429 ? 6 : 3) || (e.status >= 400 && e.status < 500 && e.status !== 429)) throw e;
         await sleep(1000 << i);
       }
     }
@@ -150,8 +162,8 @@
       variants.sort((a, b) => (b.h - a.h) || (b.bw - a.bw));
       return { master: true, variants };
     }
-    let key = null, map = null, seq = 0, nextDur = 0, nextBr = null, lastEnd = 0, dur = 0, live = true;
-    const segs = [];
+    let key = null, group = 0, seq = 0, nextDur = 0, nextBr = null, lastEnd = 0, dur = 0, live = true;
+    const segs = [], maps = [];           // maps = 영상 머리들, 조각의 m = 몇 번째 머리, g = 이어지는 묶음 번호 (중간 광고 등으로 끊기면 +1)
     const byteRange = (s, from) => { const [len, off] = s.split('@'); const o = off !== undefined ? +off : from; return [o, o + +len - 1]; };
     for (const l of lines) {
       if (l.startsWith('#EXT-X-MEDIA-SEQUENCE:')) seq = +l.split(':')[1] || 0;
@@ -160,20 +172,25 @@
         key = a.METHOD === 'NONE' ? null : { m: a.METHOD, u: a.URI ? abs(a.URI) : '', iv: a.IV || '' };
       } else if (l.startsWith('#EXT-X-MAP:')) {
         const a = attrs(l.slice(11));
-        map = { u: abs(a.URI) };
+        const map = { u: abs(a.URI) };
         if (a.BYTERANGE) map.br = byteRange(a.BYTERANGE, 0);
+        if (key) map.k = key;
+        maps.push(map);
       } else if (l.startsWith('#EXTINF:')) nextDur = parseFloat(l.slice(8)) || 0;
       else if (l.startsWith('#EXT-X-BYTERANGE:')) nextBr = l.slice(17);
+      else if (l === '#EXT-X-DISCONTINUITY') group++;
       else if (l.startsWith('#EXT-X-ENDLIST')) live = false;
       else if (!l.startsWith('#')) {
         const s = { u: abs(l), d: nextDur, n: seq + segs.length };
         if (key) s.k = key;
+        if (group) s.g = group;
+        if (maps.length) s.m = maps.length - 1;
         if (nextBr) { s.br = byteRange(nextBr, lastEnd); lastEnd = s.br[1] + 1; nextBr = null; }
         segs.push(s);
         dur += nextDur; nextDur = 0;
       }
     }
-    return { master: false, segs, dur, map, live };
+    return { master: false, segs, dur, maps, live };
   };
 
   // ================= 4. 암호 해독 (AES-128, iPhone 자체 암호 기능) =================
@@ -181,7 +198,7 @@
   const ivOf = s => {
     const iv = new Uint8Array(16);
     if (s.k.iv) { const hex = s.k.iv.replace(/^0x/i, '').padStart(32, '0'); for (let i = 0; i < 16; i++) iv[i] = parseInt(hex.substr(i * 2, 2), 16); }
-    else { let n = s.n; for (let i = 15; i >= 12; i--) { iv[i] = n & 255; n = Math.floor(n / 256); } }
+    else { let n = s.n || 0; for (let i = 15; i >= 12; i--) { iv[i] = n & 255; n = Math.floor(n / 256); } }
     return iv;
   };
   const decrypt = async (job, s, data) => {
@@ -192,35 +209,167 @@
     return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-CBC', iv: ivOf(s) }, await keyCache[s.k.u], data));
   };
 
-  // ================= 5. MP4 머리에 영상 길이 기록 =================
-  // 조각 MP4는 길이가 '모름'으로 적혀 있어 파일 앱에서 진행 막대가 안 생기는 경우가 있음 → 실제 길이를 적어 넣음
-  const setDuration = (init, sec) => {
-    const dv = new DataView(init.buffer, init.byteOffset, init.byteLength);
-    const type = p => String.fromCharCode(init[p + 4], init[p + 5], init[p + 6], init[p + 7]);
-    let movieScale = 0;
-    const walk = (from, to) => {
-      for (let p = from; p + 8 <= to;) {
-        const size = dv.getUint32(p), t = type(p);
-        if (size < 8 || p + size > to) return;
-        if (/^(moov|trak|mdia)$/.test(t)) walk(p + 8, p + size);
-        else if (t === 'mvhd' || t === 'tkhd' || t === 'mdhd') {
-          const v1 = init[p + 8] === 1, b = p + 12;               // 버전·플래그 뒤
-          // mvhd·mdhd: 만든 시각, 고친 시각, 단위, 길이 / tkhd: 만든 시각, 고친 시각, 트랙 번호, 예약, 길이
-          const f = v1 ? 8 : 4;
-          let scale, at;
-          if (t === 'tkhd') { scale = movieScale; at = b + f * 2 + 8; }
-          else { scale = dv.getUint32(b + f * 2); at = b + f * 2 + 4; if (t === 'mvhd') movieScale = scale; }
-          const d = Math.round(sec * scale);
-          if (scale && d > 0) {
-            if (v1) { dv.setUint32(at, Math.floor(d / 4294967296)); dv.setUint32(at + 4, d >>> 0); }
-            else if (d < 4294967295) dv.setUint32(at, d);
+  // ================= 5. MP4 한 개로 합치기 + 저장 전 검사 =================
+  // 받은 조각을 화질 손실 없이(다시 압축하지 않고) MP4 한 개로 옮겨 담음. 소리가 따로 온 영상도 한 파일로.
+  // H.264·HEVC·AV1 영상, AAC·MP3·AC3 소리 등. 끊긴 묶음(중간 광고 등)은 시간을 이어 붙임.
+  // 완성본은 4MB씩 저장 공간에 바로 씀 (긴 영상도 메모리에 한꺼번에 올리지 않음)
+  const toMp4 = async (j, onProgress) => {
+    const M = conv(), outId = j.id + ':o';
+    await DB.delParts(outId);
+    const byKey = new Map((await DB.parts(j.id, true)).map(([k, b]) => [k, b]));
+    // 묶음 나누기: 트랙(0 = 영상, 1 = 따로 온 소리) · 끊김 번호 · 머리가 같은 조각끼리
+    const lists = [[], []];
+    j.segs.forEach((s, i) => {
+      const L = lists[s.t || 0], key = `${s.g || 0}/${s.m}`;
+      if (!L.length || L[L.length - 1].key !== key) L.push({ key, map: s.m === undefined ? null : byKey.get(-1 - s.m), blobs: [], dur: 0 });
+      L[L.length - 1].blobs.push(byKey.get(i));
+      L[L.length - 1].dur += s.d;
+    });
+    // 묶음마다 안에 든 영상·소리 알아내기
+    // 묶음은 쓸 때만 열고 다 쓰면 바로 닫음 (여러 개를 열어 두면 읽기용 메모리가 묶음 수만큼 쌓임)
+    const inputs = new Set();
+    const openIn = (blob, formats) => { const i = new M.Input({ formats, source: new M.BlobSource(blob, { maxCacheSize: 4 << 20 }) }); inputs.add(i); return i; };
+    const closeIn = i => { inputs.delete(i); try { i.dispose(); } catch (e) {} };
+    // 조각을 하나씩 차례로 열고 닫음 → 긴 영상도 메모리가 늘지 않고, 시각이 되감기는 자리(조각 경계)도 정확히 앎
+    // 시각이 적혀 있지 않은 소리 조각(AAC 그대로)은 따로 열면 시각을 잃으므로 통째로
+    const split = async G => {
+      const first = G.blobs[0], b0 = new Uint8Array(first instanceof Blob ? await first.slice(0, 1).arrayBuffer() : first.slice(0, 1))[0];
+      G.files = G.map ? G.blobs.map(b => [G.map, b]) : b0 === 0x47 ? G.blobs.map(b => [b]) : [G.blobs];
+      G.open = [];
+    };
+    const openG = (G, n) => openIn(new Blob(G.files[n]), [M.MPEG_TS, M.MP4, M.QTFF, M.ADTS, M.MP3]);
+    try {
+      for (const L of lists) for (const G of L) {
+        await split(G);
+        const input = openG(G, 0);
+        G.tracks = {}; G.jumps = [];
+        for (const t of await input.getTracks()) {
+          if ((t.type !== 'video' && t.type !== 'audio') || G.tracks[t.type] || (j.audioOnly && t.type === 'video')) continue;
+          const codec = await t.getCodec(), cfg = codec && await t.getDecoderConfig();
+          if (!cfg) throw new Error(`모르는 ${t.type === 'video' ? '영상' : '소리'} 형식`);
+          const sig = codec + '/' + (t.type === 'video' ? `${cfg.codedWidth}x${cfg.codedHeight}` : `${cfg.sampleRate}/${cfg.numberOfChannels}`);
+          G.tracks[t.type] = { codec, cfg, sig, first: await t.getFirstTimestamp() };
+        }
+        closeIn(input);
+      }
+      if (lists[1].length) lists[0].forEach(G => { delete G.tracks.audio; });   // 소리가 따로 오면 그쪽 것을 씀
+      // 본편과 형식(크기·소리)이 다른 묶음은 중간에 끼운 광고 → 섞으면 그 뒤 화면·소리가 깨지므로 뺌 (전체의 40% 미만일 때만)
+      let cutSec = 0;
+      const main = {};
+      lists.forEach((L, n) => ['video', 'audio'].forEach(type => {
+        const sum = {};
+        L.forEach(G => { const k = G.tracks[type]; if (k) sum[k.sig] = (sum[k.sig] || 0) + G.dur; });
+        const top = Object.keys(sum).sort((a, b) => sum[b] - sum[a])[0];
+        if (top) main[n + type] = top;
+      }));
+      const odd = (G, n) => ['video', 'audio'].some(type => main[n + type] && (!G.tracks[type] || G.tracks[type].sig !== main[n + type]));
+      const total = lists.map(L => L.reduce((a, G) => a + G.dur, 0));
+      lists.forEach((L, n) => {
+        const bad = L.filter(G => odd(G, n)), sec = bad.reduce((a, G) => a + G.dur, 0);
+        if (!bad.length) return;
+        if (sec > total[n] * 0.4) throw new Error('중간에 영상 형식이 바뀜');
+        lists[n] = L.filter(G => !bad.includes(G));
+        if (!n) cutSec = sec;
+      });
+      // 완성본 받아쓰기: 4MB 묶음으로 저장. 끝에 앞부분(크기 칸)을 고쳐 쓰는 것도 처리
+      const chunks = [];
+      let end = 0;
+      const sink = new WritableStream({ write: async ({ data, position }) => {
+        let at = position, d = data;
+        for (const c of chunks) {                          // 이미 쓴 자리를 고침
+          if (!d.length || at < c.pos || at >= c.pos + c.len) continue;
+          const old = await DB.part(outId, c.i), u8 = new Uint8Array(old instanceof Blob ? await old.arrayBuffer() : old);
+          const n = Math.min(d.length, c.pos + c.len - at);
+          u8.set(d.subarray(0, n), at - c.pos);
+          await DB.putPart(outId, c.i, new Blob([u8]));
+          at += n; d = d.subarray(n);
+        }
+        if (!d.length) return;
+        if (at !== end) throw new Error('쓰는 위치 오류');
+        chunks.push({ i: chunks.length, pos: at, len: d.length });
+        end = at + d.length;
+        await DB.putPart(outId, chunks.length - 1, new Blob([d]));
+      } });
+      const out = new M.Output({ format: new M.Mp4OutputFormat({ fastStart: false }), target: new M.StreamTarget(sink, { chunked: true, chunkSize: 4 << 20 }) });
+      const src = {}, need = [];
+      for (const L of lists) for (const type of ['video', 'audio']) {
+        const G = L.find(x => x.tracks[type]);
+        if (!G || src[type]) continue;
+        src[type] = type === 'video' ? new M.EncodedVideoPacketSource(G.tracks[type].codec) : new M.EncodedAudioPacketSource(G.tracks[type].codec);
+        if (type === 'video') out.addVideoTrack(src[type]); else out.addAudioTrack(src[type]);
+        need.push(type);
+      }
+      if (!need.length || (!j.audioOnly && !src.video)) throw new Error('영상이 들어 있지 않음');
+      await out.start();
+      // 시간이 가장 이른 것부터 하나씩 담음 (한쪽만 앞서 메모리에 쌓이지 않게)
+      // 시간 = 묶음 안 시각 - 묶음 시작(base) + 완성본에서 이 묶음이 놓일 자리(off)
+      const sent = {}, whole = lists[0].reduce((a, G) => a + G.dur, 0) || 1;
+      let shown = 0, moved = 0;
+      const packets = async function* (type, groups) {
+        for (const G of groups) {
+          const k = G.tracks[type];
+          if (!k) continue;
+          // 끊김 표시 없이 시각이 되감기거나 크게 건너뛰는 영상 → 바로 앞에 이어지게 옮김 (영상·소리는 같은 만큼 옮겨 어긋나지 않게)
+          let shift = 0, n = 0, end = null;
+          for (let f = 0; f < G.files.length; f++) {
+            const o = G.open[f] || (G.open[f] = { input: openG(G, f), left: Object.keys(G.tracks).length });   // 영상·소리가 같은 조각을 함께 씀
+            const track = (await o.input.getTracks()).find(t => t.type === type);
+            if (track) for await (const pk of new M.EncodedPacketSink(track).packets()) {
+              let ts = pk.timestamp - G.base + G.off + shift;
+              if (end !== null && (ts < end - 1.5 || ts > end + 10)) {
+                if (G.jumps[n] === undefined) G.jumps[n] = end + 0.1 - (ts - shift);   // 0.1초 여유: 영상·소리가 끝나는 때가 조금 달라도 겹치지 않게
+                shift = G.jumps[n++];
+                ts = pk.timestamp - G.base + G.off + shift;
+              }
+              end = Math.max(end || 0, ts + pk.duration);
+              yield { pk, ts: Math.max(0, ts), cfg: k.cfg };
+            }
+            if (!--o.left) { closeIn(o.input); G.open[f] = null; }
           }
         }
-        p += size;
+      };
+      const pour = async lanes => {                        // lanes = [[종류, 묶음들]]
+        const flows = [];
+        let hi = 0;
+        for (const [type, groups] of lanes) { const it = packets(type, groups); flows.push({ type, it, cur: (await it.next()).value }); }
+        for (;;) {
+          const f = flows.filter(x => x.cur).sort((a, b) => a.cur.ts - b.cur.ts)[0];
+          if (!f) return hi;
+          if (j.state !== 'run') throw new Error('멈춤');
+          const { pk, ts, cfg } = f.cur;
+          f.cur = (await f.it.next()).value;
+          if (!sent[f.type] && f.type === 'video' && pk.type !== 'key') continue;   // 첫 화면은 온전한 그림부터
+          await src[f.type].add(pk.clone({ timestamp: ts }), sent[f.type] ? undefined : { decoderConfig: cfg });
+          sent[f.type] = 1;
+          moved += pk.byteLength;
+          if (moved > 12 << 20) { moved = 0; await sleep(60); }   // 잠깐씩 쉬어 iPhone이 다 쓴 메모리를 치울 틈을 줌
+          hi = Math.max(hi, ts + pk.duration);
+          if (Date.now() - shown > 400) { shown = Date.now(); onProgress(Math.min(0.99, hi / whole)); await sleep(0); }
+        }
+      };
+      const types = G => Object.keys(G.tracks), startOf = G => Math.min(...types(G).map(t => G.tracks[t].first));
+      if (!lists[1].length || lists[0].length === lists[1].length) {
+        // 같은 번호의 묶음끼리 맞춤: 앞 묶음이 실제로 끝난 자리에서 이어짐. 영상·소리의 시작 차이는 그대로 살림 (입 모양과 소리)
+        let off = 0;
+        for (let i = 0; i < lists[0].length; i++) {
+          const Gs = [lists[0][i], lists[1][i]].filter(Boolean), lo = Math.min(...Gs.map(startOf));
+          Gs.forEach(G => { G.off = off; G.base = Math.abs(startOf(G) - lo) < 10 ? lo : startOf(G); });
+          off = Math.max(off, await pour(Gs.flatMap(G => types(G).map(t => [t, [G]]))));
+        }
+      } else {                                             // 두 목록의 끊김 수가 다름 → 재생 목록에 적힌 시간대로 놓음
+        lists.forEach(L => { let off = 0; L.forEach(G => { G.off = off; G.base = startOf(G); off += G.dur; }); });
+        await pour(lists.flatMap(L => [...new Set(L.flatMap(types))].map(t => [t, L])));
       }
-    };
-    try { walk(0, init.length); } catch (e) {}
-    return init;
+      await out.finalize();
+      // 검사: 완성본을 다시 열어 영상·소리가 모두 있고 길이가 맞는지
+      const want = j.dur - cutSec, chk = openIn(new Blob(await DB.parts(outId)), [M.MP4]);
+      for (const type of need) {
+        const t = (await chk.getTracks()).find(x => x.type === type), d = t ? await t.computeDuration() : 0;
+        if (!d) throw new Error(`검사 실패: ${type === 'video' ? '화면' : '소리'}이 없음`);
+        if (want && Math.abs(d - want) > Math.max(5, want * 0.03)) throw new Error(`검사 실패: ${type === 'video' ? '화면' : '소리'} 길이 ${fmtT(d)} (원래 ${fmtT(want)})`);
+      }
+      return { bytes: end, need, cutSec, codecs: need.map(type => (lists.flat().find(G => G.tracks[type]) || { tracks: { [type]: {} } }).tracks[type].codec) };
+    } finally { [...inputs].forEach(closeIn); }
   };
 
   // ================= 6. 받기 작업 =================
@@ -231,8 +380,8 @@
     while (new TextEncoder().encode(t).length > 200) t = t.slice(0, -1);   // 파일 이름 한도 255바이트 (한글 1자 = 3바이트)
     return t.trim();
   };
-  const ext = j => (j.fmt === 'ts' ? '.ts' : j.audioOnly ? '.m4a' : '.mp4');
-  const mime = j => (j.fmt === 'ts' ? 'video/mp2t' : j.audioOnly ? 'audio/mp4' : 'video/mp4');
+  const ext = j => (j.fmt === 'ts' ? '.ts' : j.fmt === 'webm' ? '.webm' : j.audioOnly ? '.m4a' : '.mp4');
+  const mime = j => (j.fmt === 'ts' ? 'video/mp2t' : j.fmt === 'webm' ? 'video/webm' : j.audioOnly ? 'audio/mp4' : 'video/mp4');
   const fileName = j => j.name + ext(j);
   const save = j => { if (j.removed) return Promise.resolve(); j.at = Date.now(); return DB.putJob(Object.assign({}, j)).catch(() => {}); };
 
@@ -245,72 +394,148 @@
   };
   setInterval(() => { if (running.size && !wl) wake(true); }, 3000);   // 화면을 다시 켜면 다시 요청
 
-  const runHls = async j => {
-    const N = j.segs.length, ready = new Map();
-    let next = j.done, writeAt = j.done, failed = null, writing = Promise.resolve();
-    // 이어받기면 새 변환기를 이전까지의 시간에서 시작 (시간이 0으로 돌아가지 않게)
-    const startSec = j.segs.slice(0, j.done).reduce((a, s) => a + s.d, 0);
-    let tm = null, out = [];
-    // 'aud'(소리만)은 영상·소리를 따로 꺼내(remux: false) 소리 쪽만 씀
-    const transmux = u8 => {
-      if (!tm) {
-        tm = new (Muxer())({ remux: j.fmt !== 'aud', baseMediaDecodeTime: Math.round(startSec * 90000) });
-        tm.on('data', s => out.push(s));
-      }
-      out = [];
-      tm.push(u8); tm.flush();
-      return j.fmt === 'aud' ? out.filter(x => x.type === 'audio') : out;
+  // ----- 주소 만료 자동 복구 -----
+  // 많은 사이트의 영상 주소는 몇 분~몇 시간 뒤 만료됨(403 등). 같은 영상의 새 재생 목록을 찾아 남은 조각의 주소만 바꿔 이어받음.
+  // ① 받기 시작했던 목록을 다시 읽음 → ② 이 페이지의 플레이어가 새로 불러온 목록. 조각 수·길이·화질이 같은 것만 인정 (다른 영상이 섞이지 않게)
+  const EXPIRED = /^(401|403|404|410)$/;
+  const bareUrl = u => { try { return new URL(u).pathname; } catch (e) { return u; } };
+  const samePart = (old, p) => {                          // old = 이 작업의 한 트랙 조각들, p = 새 목록
+    if (!p || p.master || p.live || p.segs.length !== old.length) return false;
+    return Math.abs(old.reduce((a, s) => a + s.d, 0) - p.dur) < 1;
+  };
+  const freshLists = async (j, url) => {                  // url에서 이 작업과 같은 영상·소리 목록 [영상, 소리]
+    const net = { net: j.net };
+    const p = parseM3u8(await getText(url, net), url);
+    if (!p.master) return [p];
+    const v = p.variants.find(x => x.h === j.vh && (!j.bw || Math.abs(x.bw - j.bw) < j.bw * 0.05)) || (j.vh && p.variants.filter(x => x.h === j.vh)[0]);
+    if (!v) return [];
+    const get = async u => parseM3u8(await getText(u, net), u);
+    return j.fromAudio ? [await get(v.audioUrl || v.u)] : v.audioUrl ? [await get(v.u), await get(v.audioUrl)] : [await get(v.u)];
+  };
+  const adopt = (j, ls) => {
+    const tracks = [0, 1].map(t => j.segs.filter(s => (s.t || 0) === t)).filter(L => L.length);
+    if (ls.length < tracks.length || !tracks.every((L, i) => samePart(L, ls[i]))) return false;
+    if (tracks.every((L, i) => L.every((s, k) => s.u === ls[i].segs[k].u))) return false;   // 주소가 그대로 = 새것이 아님
+    let mapBase = 0;
+    tracks.forEach((L, i) => {
+      L.forEach((s, k) => { const n = ls[i].segs[k]; s.u = n.u; if (n.k) s.k = n.k; else delete s.k; if (n.br) s.br = n.br; });
+      ls[i].maps.forEach((m, k) => { if (j.maps[mapBase + k]) j.maps[mapBase + k] = m; });
+      mapBase += ls[i].maps.length;
+    });
+    return true;
+  };
+  const renew = async j => {
+    if (j.kind !== 'hls') return false;
+    const tryUrl = async (u, exact) => {
+      try {
+        const ls = await freshLists(j, u);
+        // 화질 목록이 아닌 개별 목록은 화질을 알 수 없음 → 처음부터 개별 목록으로 받은 영상이거나 주소 경로가 같을 때만
+        if (!exact && ls.length === 1 && j.vh && bareUrl(u) !== bareUrl(j.url)) return false;
+        return adopt(j, ls);
+      } catch (e) { return false; }
     };
-    if (j.map && !j.initDone) {
-      const r = await retry(j, () => getBin(j, j.map.u, j.map.br));
-      await DB.putPart(j.id, -1, new Blob([setDuration(r.buf, j.dur)]));
-      j.initDone = true; j.fmt = 'mp4'; await save(j);
+    const src = j.src.replace(/#audio$/, '');
+    if (await tryUrl(src, true) || (j.url !== src && await tryUrl(j.url, true))) return true;
+    if (j.page !== location.href) return false;           // 다른 영상 페이지에서는 찾지 않음
+    for (const c of candidates().filter(x => x.t === 'hls' && x.u !== src && x.u !== j.url).sort((a, b) => b.at - a.at)) if (await tryUrl(c.u)) return true;
+    return false;
+  };
+  const waitUrl = new Map();                              // 새 주소를 기다리는 작업: 작업ID → 이미 살펴본 주소들
+
+  const checkSeg = (j, u8) => {
+    if (!u8.length) throw new Error('빈 조각을 받음');
+    if (u8[0] === 0x3C) throw httpError(403);             // '<' = 영상 대신 안내 페이지(HTML)를 보냄 → 주소 만료와 같게 처리
+    // 소리 조각 앞의 ID3 꼬리표는 떼어 냄 (이어 붙이면 중간에 끼어 변환을 방해)
+    if (u8[0] === 0x49 && u8[1] === 0x44 && u8[2] === 0x33 && u8.length > 10) {
+      const n = 10 + ((u8[6] & 127) << 21 | (u8[7] & 127) << 14 | (u8[8] & 127) << 7 | (u8[9] & 127));
+      if (n < u8.length && u8[n] === 0xFF) return u8.subarray(n);
     }
-    const write = async () => {
-      while (ready.has(writeAt)) {
-        let data = ready.get(writeAt); ready.delete(writeAt);
-        const s = j.segs[writeAt];
-        data = await decrypt(j, s, data);
-        if (!j.fmt) {
-          const ts = data[0] === 0x47;                                         // 0x47 = TS 조각
-          const aac = (data[0] === 0xFF && (data[1] & 0xF6) === 0xF0) || (data[0] === 0x49 && data[1] === 0x44 && data[2] === 0x33);   // 소리 조각(AAC·ID3)
-          j.fmt = j.audioOnly && (ts || aac) && hasMux() ? 'aud' : ts ? (hasMux() ? 'tsmux' : 'ts') : 'mp4';
-        }
-        let blob;
-        if (j.fmt === 'tsmux' || j.fmt === 'aud') {
-          const segsOut = transmux(data);
-          if (!j.initDone && segsOut.length) {
-            await DB.putPart(j.id, -1, new Blob([setDuration(segsOut[0].initSegment, j.dur)]));
-            j.initDone = true;
+    return u8;
+  };
+  const runHls = async j => {
+    const N = j.segs.length;
+    // 조각은 받는 대로 바로 저장 (순서를 기다리며 메모리에 쌓지 않음). 이미 있는 조각은 건너뜀 = 이어받기
+    const have = new Set(await DB.keys(j.id));
+    const todo = [];
+    j.segs.forEach((s, i) => { if (!have.has(i)) todo.push(i); });
+    j.done = N - todo.length;
+    j.par = MAX_PARALLEL; j.good = 0;
+    let failed = null, renewing = null, renewals = 0, since = 0;
+    // 주소 만료: 여러 조각이 함께 실패해도 새 주소 찾기는 한 번만
+    const get = async pick => {
+      for (;;) {
+        const s = pick(), u = s.u;
+        try { return await decrypt(j, s, (await retry(j, () => getBin(j, s.u, s.br))).buf); } catch (e) {
+          if (!EXPIRED.test(e.status)) throw e;
+          if (pick().u !== u) continue;                   // 기다리는 사이 다른 조각이 이미 새 주소를 찾음
+          if (!renewing) {
+            if (renewals >= 3 && !since) throw e;         // 새 주소로도 하나도 못 받음
+            renewals = since ? 1 : renewals + 1; since = 0;
+            renewing = renew(j).finally(() => { setTimeout(() => { renewing = null; }, 0); });
           }
-          blob = new Blob(segsOut.map(x => x.data));
-        } else blob = new Blob([data]);
-        await DB.putPart(j.id, writeAt, blob);
-        j.bytes += blob.size;
-        writeAt++;
-        j.done = writeAt;
-        if (writeAt % 5 === 0 || writeAt === N) await save(j);
+          if (!(await renewing)) throw e;
+        }
       }
     };
-    const worker = async () => {
-      while (j.state === 'run' && !failed && next < N) {
-        if (ready.size > CONCURRENCY * 3) { await sleep(100); continue; }   // 앞 조각을 기다리는 동안 너무 많이 쌓이지 않게
-        const i = next++, s = j.segs[i];
+    for (let k = 0; k < j.maps.length; k++) if (!have.has(-1 - k)) await DB.putPart(j.id, -1 - k, new Blob([await get(() => Object.assign({ n: 0 }, j.maps[k]))]));
+    const worker = async w => {
+      while (j.state === 'run' && !failed && todo.length) {
+        if (w >= j.par) { await sleep(200); continue; }   // 지금은 줄여서 받는 중
+        const i = todo.shift();
         try {
-          const r = await retry(j, () => getBin(j, s.u, s.br));
-          ready.set(i, r.buf);
-          writing = writing.then(write).catch(e => { failed = failed || e; });
-        } catch (e) { failed = failed || e; }
+          const u8 = checkSeg(j, await get(() => j.segs[i])), blob = new Blob([u8]);
+          if (!j.fmt) j.fmt = u8[0] === 0x47 ? 'ts' : 'mp4';                    // 변환하지 못했을 때 그대로 저장할 형식
+          await DB.putPart(j.id, i, blob);
+          j.bytes += blob.size; j.done++; since++;
+          if (++j.good >= j.par * 3 && j.par < MAX_PARALLEL) { j.par++; j.good = 0; }
+          if (j.done % 5 === 0) await save(j);
+        } catch (e) { failed = failed || e; todo.unshift(i); }
       }
     };
-    await Promise.all(Array.from({ length: CONCURRENCY }, worker));
-    await writing;
+    await Promise.all(Array.from({ length: MAX_PARALLEL }, (_, w) => worker(w)));
     if (failed) throw failed;
-    if (j.state === 'run' && j.done >= N) j.state = 'done';
+    if (j.state === 'run' && j.done >= N) await finishHls(j);
+  };
+  // 다 받은 조각 → MP4 한 개로 합치고 검사. 통과한 뒤에만 조각을 지움. 변환할 수 없는 형식이면 받은 그대로 저장하고 그 사실을 알림
+  const finishHls = async j => {
+    await save(j);
+    let why = '변환기를 불러오지 못함';
+    // 합치는 중에 페이지가 꺼진 적이 두 번이면(메모리 부족 등) 다시 시도하지 않음 → 꺼짐이 되풀이되지 않게 받은 그대로 저장
+    j.tries = (j.tries || 0) + 1;
+    await save(j);
+    if (j.tries > 2) why = '합치는 중 페이지가 두 번 꺼짐';
+    else if (hasConv()) {
+      if (!(await roomFor(j.bytes))) { j.tries--; throw new Error('합칠 공간이 부족함 → 공간을 비운 뒤 다시 시도'); }
+      j.phase = 0.001; refresh();
+      try {
+        const r = await toMp4(j, x => { j.phase = x; });
+        Object.assign(j, { fmt: 'mp4', out: true, bytes: r.bytes, codecs: r.codecs, cutSec: Math.round(r.cutSec), state: 'done', warn: '' });
+        delete j.phase;
+        await save(j);
+        await DB.delParts(j.id);
+        return;
+      } catch (e) {
+        delete j.phase;
+        await DB.delParts(j.id + ':o').catch(() => {});
+        if (j.state !== 'run') { j.tries--; return; }          // 사용자가 멈춘 것은 세지 않음
+        if (/quota|space/i.test(e.name + e.message)) { j.tries--; throw new Error('합칠 공간이 부족함 → 공간을 비운 뒤 다시 시도'); }
+        why = e.message || String(e);
+      }
+    }
+    // 소리가 따로인 영상은 그대로 이어 붙일 수 없음
+    if (j.segs.some(s => s.t) || j.maps.length > 1) throw new Error('MP4로 합치지 못함: ' + why);
+    j.warn = `MP4로 바꾸지 못해 받은 그대로 저장 (${why}) — VLC·nPlayer 같은 앱으로 보세요`;
+    j.state = 'done';
   };
 
   const runFile = async j => {
-    const onChunk = async u8 => { await DB.putPart(j.id, j.done, new Blob([u8])); j.done++; j.bytes += u8.length; await save(j); };
+    const onChunk = async u8 => {
+      if (!j.done) {                                  // 첫 부분으로 진짜 영상 파일인지 확인
+        const tag = String.fromCharCode(...u8.subarray(0, 12));
+        if (/^\s*[<{]/.test(tag)) throw new Error('영상 대신 안내 페이지를 받음 → 영상을 다시 재생한 뒤 받기');
+        j.fmt = u8[0] === 0x1A && u8[1] === 0x45 ? 'webm' : u8[0] === 0x47 ? 'ts' : 'mp4';
+      }
+      await DB.putPart(j.id, j.done, new Blob([u8])); j.done++; j.bytes += u8.length; await save(j); };
     while (j.state === 'run') {
       if (j.total && j.bytes >= j.total) break;
       const r = await retry(j, () => getBin(j, j.url, [j.bytes, j.bytes + CHUNK - 1], j.bytes === 0 ? onChunk : null));
@@ -325,7 +550,9 @@
       if (r.buf.length) await onChunk(r.buf);
       if (r.buf.length < CHUNK) { j.total = j.bytes; break; }
     }
-    if (j.state === 'run') j.state = 'done';
+    if (j.state !== 'run') return;
+    if (!j.bytes) throw new Error('빈 파일을 받음');
+    j.state = 'done';
   };
 
   // ================= 6-2. 설정·기록 (모든 사이트 공통, Userscripts 저장소) =================
@@ -360,11 +587,11 @@
 
   // ================= 6-3. 시작·차례·끝 =================
   // 한 번에 하나씩 받음 (메모리·데이터를 나눠 쓰지 않게). 나머지는 '차례 기다림'
-  const progress = j => (j.kind === 'hls' ? j.done / j.total : j.total ? j.bytes / j.total : 0);
+  const progress = j => (j.phase ? j.phase : j.kind === 'hls' ? j.done / j.total : j.total ? j.bytes / j.total : 0);
   const start = async j => {
     if (running.has(j.id) || j.removed) return;
     if (running.size) { j.state = 'queue'; await save(j); refresh(); return; }
-    j.state = 'run'; j.err = '';
+    j.state = 'run'; j.err = ''; j.needUrl = false; waitUrl.delete(j.id);
     running.set(j.id, { j, t0: Date.now(), b0: j.bytes });
     wake(true);
     try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
@@ -372,7 +599,14 @@
     try {
       if (j.kind === 'hls') await runHls(j); else await runFile(j);
     } catch (e) {
-      if (j.state === 'run') { j.state = 'error'; j.err = e.message || String(e); }
+      if (j.state === 'run') {
+        j.state = 'error'; j.err = e.message || String(e);
+        if (EXPIRED.test(e.status) && j.kind === 'hls') {
+          j.err = '영상 주소가 만료됨 → 이 페이지에서 영상을 다시 재생하면 받던 곳부터 자동으로 이어받습니다';
+          j.needUrl = true;
+          waitUrl.set(j.id, new Set(candidates().map(c => c.u)));
+        } else if (e.status) j.err += e.status === 403 ? ' (사이트가 받기를 거부함)' : '';
+      }
     }
     running.delete(j.id);
     if (!running.size) wake(false);
@@ -391,12 +625,22 @@
     const q = (await DB.jobs().catch(() => [])).filter(j => j.state === 'queue').sort((a, b) => a.created - b.created)[0];
     if (q) start(q);
   };
+  // 주소를 기다리는 작업: 이 페이지에 새 재생 목록이 나타나면 다시 시작 (runHls가 새 주소로 바꿔 이어받음)
+  const wakeExpired = async () => {
+    if (running.size) return;
+    const js = (await DB.jobs().catch(() => [])).filter(j => j.state === 'error' && j.needUrl && j.page === location.href);
+    for (const j of js) {
+      const seen = waitUrl.get(j.id) || new Set();
+      if (candidates().some(c => c.t === 'hls' && !seen.has(c.u))) { start(j); return; }
+    }
+  };
   const pause = j => { j.state = 'pause'; save(j); refresh(); startNext(); };
   const remove = async j => {
     j.state = 'pause'; j.removed = true;
     running.delete(j.id);
     blobs.delete(j.id);
     await DB.delParts(j.id).catch(() => {});
+    await DB.delParts(j.id + ':o').catch(() => {});
     await DB.delJob(j.id).catch(() => {});
     noteSite();
     refresh();
@@ -410,6 +654,7 @@
     for (const j of js) {
       if (j.state !== 'done' || saving.has(j.id)) continue;
       if (!j.savedAt && SS.saveTo === 'files' && SS.autoSave && visible()) { saving.add(j.id); await saveToFiles(j, true).catch(() => {}); saving.delete(j.id); }
+      else if (!j.savedAt && j.sharedAt && Date.now() - j.sharedAt > 864e5) await remove(j);
       else if (j.savedAt && SS.autoClean && Date.now() - j.savedAt > CLEAN_MS) await remove(j);
     }
     doneBar(js.filter(j => j.state === 'done' && !j.savedAt && SS.saveTo === 'photos'));
@@ -427,14 +672,30 @@
     bar.id = 'kw-savedone';
     bar.dataset.id = j.id;
     const go = btn('📷 사진 앱에 저장', async b => {
+      if (b.dataset.files) { await saveToFiles(j); bar.remove(); return; }
       b.textContent = '저장 화면 여는 중…';
-      if (await share(j)) { j.savedAt = Date.now(); await remove(j); toast('사진 앱에 저장했습니다 — 임시 파일은 지웠습니다'); }
-      else b.textContent = '📷 사진 앱에 저장';
+      const ok = await share(j);
+      b.textContent = '📷 사진 앱에 저장';
+      if (ok) askSaved(bar, j, go);
     }, '#0a84ff');
     go.style.cssText += 'width:100%;margin-top:8px;padding:11px;font-size:15px;';
+    prepare(j).catch(() => {});                            // 미리 준비 → 누르는 즉시 공유 화면 (기다리다 iPhone이 막는 일 방지)
+    if (j.fmt === 'ts' || j.fmt === 'webm') { go.textContent = '📁 파일 앱에 저장'; go.dataset.files = '1'; }   // 사진 앱이 받지 않는 형식
     bar.append(mk('div', 'display:flex;gap:8px;align-items:center', mk('div', 'flex:1;word-break:break-all', `✓ 다 받았습니다${pend.length > 1 ? ` (${pend.length}개)` : ''}: ${fileName(j)}`),
-      btn('✕', () => bar.remove())), go, mk('div', 'color:#999;font-size:12px;margin-top:6px', '다음 화면에서 "비디오 저장"을 누르면 사진 앱에서 바로 볼 수 있습니다'));
+      btn('✕', () => bar.remove())), go, j.warn ? mk('div', 'color:#ffd60a;font-size:12px;margin-top:6px', '⚠ ' + j.warn) : mk('div', 'color:#999;font-size:12px;margin-top:6px', (j.cutSec ? `중간 광고 ${j.cutSec}초를 뺐습니다. ` : '') + '다음 화면에서 "비디오 저장"을 누르면 사진 앱에서 바로 볼 수 있습니다'));
     document.body.appendChild(bar);
+  };
+  // iPhone은 공유 화면에서 무엇을 골랐는지 알려 주지 않음 → 저장됐는지 확인받은 뒤에만 임시 파일을 지움
+  // (답하지 않으면 하루 뒤 자동 정리 — 폰에 쌓이지 않게)
+  const askSaved = (bar, j, go) => {
+    j.sharedAt = Date.now(); save(j);
+    if (bar.querySelector('[data-ask]')) return;
+    const yes = btn('✓ 저장됨 → 임시 파일 지우기', async () => { j.savedAt = Date.now(); await remove(j); toast('임시 파일을 지웠습니다 — 사진 앱에서 보세요'); }, '#30d158');
+    yes.style.cssText += 'flex:1;padding:11px;';
+    go.textContent = '다시 저장'; go.style.background = '#3a3a3c';
+    const row = mk('div', 'display:flex;gap:8px;margin-top:8px', yes);
+    row.dataset.ask = '1';
+    go.before(mk('div', 'margin-top:8px;font-weight:600', '사진 앱에 들어갔나요?'), row);
   };
   // 정리: 오래 방치된 작업, '임시 파일 모두 지우기'를 누른 뒤 남은 이 사이트 작업
   const tidyUp = async () => {
@@ -442,6 +703,8 @@
     const js = await DB.jobs().catch(() => []);
     for (const j of js) {
       if (running.has(j.id)) continue;
+      // 예전 버전이 받다 만 작업은 저장 방식이 달라 처음부터 다시 (다 받은 것은 그대로 저장 가능)
+      if (j.kind === 'hls' && j.ver !== 2 && j.state !== 'done') { await DB.delParts(j.id); Object.assign(j, { ver: 2, done: 0, bytes: 0, fmt: '', maps: j.map ? [j.map] : [] }); if (j.map) j.segs.forEach(x => { x.m = 0; }); await save(j); }
       if (j.created < cleanAt || (j.state !== 'done' && Date.now() - (j.at || j.created) > STALE_MS)) await remove(j);
     }
     noteSite();
@@ -496,12 +759,27 @@
     const base = { id, src: c.u, page: location.href, created: Date.now(), done: 0, bytes: 0, state: 'pause', net: 'page', name: videoTitle(), h: v ? v.h : 0 };
     if (c.t === 'file') return Object.assign(base, { kind: 'file', url: c.u });
     const url = v ? v.u : c.u;
-    const pl = parseM3u8(await getText(url, base), url);
-    if (pl.master) throw new Error('재생 목록 구조가 예상과 다름');
-    if (pl.live) throw new Error('실시간 방송은 받을 수 없음 (끝이 정해진 영상만)');
-    if (!pl.segs.length) throw new Error('영상 조각이 없음');
+    const load = async u => {
+      const pl = parseM3u8(await getText(u, base), u);
+      if (pl.master) throw new Error('재생 목록 구조가 예상과 다름');
+      if (pl.live) throw new Error('실시간 방송은 받을 수 없음 (끝이 정해진 영상만)');
+      if (!pl.segs.length) throw new Error('영상 조각이 없음');
+      const lock = pl.segs.find(s => s.k && s.k.m !== 'AES-128');
+      if (lock) throw new Error('보호된 영상이라 받을 수 없음 (' + lock.k.m + ')');
+      return pl;
+    };
+    const pl = await load(url);
     if (c.main === false) base.name += ` (${fmtT(pl.dur)})`;
-    return Object.assign(base, { kind: 'hls', url, segs: pl.segs, map: pl.map, dur: pl.dur, total: pl.segs.length });
+    const job = Object.assign(base, { ver: 2, kind: 'hls', url, segs: pl.segs, maps: pl.maps, dur: pl.dur, vh: v ? v.h : 0, bw: v ? v.bw : 0 });
+    if (v && v.audioUrl) {                              // 소리가 따로 있음 → 같은 작업에 함께 받아 한 파일로 합침
+      if (!hasConv()) throw new Error('변환기를 불러오지 못해 소리와 합칠 수 없음 → 페이지를 새로고침');
+      const a = await load(v.audioUrl), base0 = job.maps.length;
+      a.segs.forEach(s => { s.t = 1; if (s.m !== undefined) s.m += base0; });
+      job.segs = job.segs.concat(a.segs);
+      job.maps = job.maps.concat(a.maps);
+    }
+    job.total = job.segs.length;
+    return job;
   };
   // 기본 화질 고르기: 설정한 화질 이하에서 가장 좋은 것 (없으면 가장 낮은 것), 0 = 가장 좋은 화질
   const pickVariant = vs => {
@@ -512,7 +790,7 @@
   const estimate = (p, v) => { const d = (p && !p.master && p.dur) || mainDuration(); return v && v.bw && d ? v.bw * d / 8 : 0; };
   const roomFor = async bytes => {
     if (!bytes) return true;
-    try { const e = await navigator.storage.estimate(); const free = (e.quota || 0) - (e.usage || 0); if (free && free < bytes * 1.05) { toast(`저장 공간 부족: 필요 약 ${MB(bytes)}, 남은 공간 ${MB(free)}`); return false; } } catch (e) {}
+    try { const e = await navigator.storage.estimate(); const free = (e.quota || 0) - (e.usage || 0); if (free && free < bytes * 1.1) { toast(`저장 공간 부족: 필요 약 ${MB(bytes)}, 남은 공간 ${MB(free)}`); return false; } } catch (e) {}
     return true;
   };
   // 🎵 소리만 받기: 소리가 따로 있으면 그것만, 아니면 가장 낮은 화질을 받아 소리만 꺼냄 (데이터 절약)
@@ -527,15 +805,15 @@
       target = withAudio ? { u: withAudio.audioUrl, t: 'hls', main: c.main } : { u: p.variants[p.variants.length - 1].u, t: 'hls', main: c.main };
     }
     const j = await newJob(target);
-    if (j.map && !(p && p.master && p.variants.some(v => v.audioUrl))) throw new Error('이 영상은 소리만 따로 받을 수 없는 형식 — 영상으로 받기');
-    if (!hasMux() && !j.map) throw new Error('변환기를 불러오지 못해 소리만 받을 수 없음');
-    Object.assign(j, { src, audioOnly: true, h: 0 });
+    if (!hasConv()) throw new Error('변환기를 불러오지 못해 소리만 받을 수 없음 → 페이지를 새로고침');
+    const low = p && p.master && (p.variants.find(v => v.audioUrl) || p.variants[p.variants.length - 1]);
+    Object.assign(j, { src, audioOnly: true, h: 0, vh: low ? low.h : 0, bw: low ? low.bw : 0, fromAudio: true });
     start(j);
     toast('🎵 소리만 받기 시작');
   };
   // 받기 시작 (같은 영상을 다른 화질로 받던 중이면 그것은 취소하고 새로 시작)
   const begin = async (c, p, v) => {
-    if (!(await roomFor(estimate(p, v)))) return;
+    if (!(await roomFor(estimate(p, v) * (c.t === 'hls' ? 2 : 1)))) return;   // 조각 + 합친 파일이 잠깐 함께 있음
     const old = (await DB.jobs().catch(() => [])).filter(j => j.src === c.u && !j.audioOnly);
     for (const o of old) {
       if (o.state === 'done') { if ((o.h || 0) === (v ? v.h : 0)) return toast('이미 받은 영상입니다'); continue; }
@@ -544,12 +822,7 @@
     }
     const j = await newJob(c, v);
     start(j);
-    if (v && v.audioUrl) {
-      toast('이 영상은 소리가 따로 있어 영상·소리 두 파일로 받습니다');
-      const a = await newJob({ u: v.audioUrl, t: 'hls' });
-      Object.assign(a, { name: j.name + ' (소리)', audioOnly: true, src: c.u + '#audio-pair' });
-      start(a);
-    } else toast(`${v && v.h ? v.h + 'p로 ' : ''}받기 시작 — 다 받으면 ${SS.saveTo === 'files' ? 'Downloads 폴더에 자동 저장' : '사진 앱에 저장할 수 있습니다'}`);
+    toast(`${v && v.h ? v.h + 'p로 ' : ''}받기 시작 — 다 받으면 ${SS.saveTo === 'files' ? 'Downloads 폴더에 자동 저장' : '사진 앱에 저장할 수 있습니다'}`);
   };
 
   // ================= 7. 이 페이지의 영상 찾기 =================
@@ -613,7 +886,7 @@
     const inMaster = new Set();
     info.forEach(p => p && p.master && p.variants.forEach(v => { inMaster.add(v.u); if (v.audioUrl) inMaster.add(v.audioUrl); }));
     // 재생 목록 안의 조각·머리 파일(init.mp4, 조각 .mp4)은 따로 보이지 않게
-    info.forEach(p => { if (p && p.segs) { p.segs.forEach(x => inMaster.add(x.u)); if (p.map) inMaster.add(p.map.u); } });
+    info.forEach(p => { if (p && p.segs) { p.segs.forEach(x => inMaster.add(x.u)); p.maps.forEach(m => inMaster.add(m.u)); } });
     const list = cs.map((c, i) => ({ c, p: info[i] })).filter(x => !inMaster.has(x.c.u))
       .sort((a, b) => (b.p && b.p.master ? 1 : 0) - (a.p && a.p.master ? 1 : 0) || b.c.at - a.c.at);
     // 지금 보는 영상 = 재생 중인 영상이 실제로 쓰는 주소, 또는 재생한 영상과 길이가 같은 재생 목록
@@ -707,7 +980,7 @@
   // 저장: 조각을 한 파일로 묶어 Safari 다운로드로 넘김 → 설정한 다운로드 폴더(기본: 파일 앱 → 다운로드)
   const blobs = new Map();
   const prepare = j => {
-    if (!blobs.has(j.id)) blobs.set(j.id, DB.parts(j.id).then(ps => new Blob(ps, { type: mime(j) })));
+    if (!blobs.has(j.id)) blobs.set(j.id, DB.parts(j.out ? j.id + ':o' : j.id).then(ps => new Blob(ps, { type: mime(j) })));
     return blobs.get(j.id);
   };
   const saveToFiles = async (j, auto) => {
@@ -739,10 +1012,11 @@
     const left = speed && j.kind === 'hls' && j.done ? (j.total - j.done) * (j.bytes / j.done) / speed : 0;
     if (j.state === 'done') {
       const mins = j.savedAt && SS.autoClean ? Math.max(1, Math.ceil((CLEAN_MS - (Date.now() - j.savedAt)) / 60000)) : 0;
-      return `${j.savedAt ? '✓ 저장함' : '완료'} · ${MB(j.bytes)}${j.dur ? ' · ' + fmtT(j.dur) : ''}${mins ? ` · 임시 파일 ${mins}분 뒤 자동 삭제` : ''}`;
+      return `${j.savedAt ? '✓ 저장함' : '완료'} · ${MB(j.bytes)}${j.dur ? ' · ' + fmtT(j.dur) : ''}${j.codecs ? ` · 화면·소리 검사 통과 (${j.codecs.join('+')})` : ''}${j.cutSec ? ` · 중간 광고 ${j.cutSec}초 뺌` : ''}${j.warn ? ' · ⚠ ' + j.warn : ''}${mins ? ` · 임시 파일 ${mins}분 뒤 자동 삭제` : ''}`;
     }
     if (j.state === 'error') return '⚠ ' + j.err;
     if (j.state === 'queue') return '차례 기다리는 중';
+    if (j.phase) return `MP4 한 개로 합치고 검사하는 중 ${Math.floor(j.phase * 100)}%`;
     return `${Math.floor(progress(j) * 100)}% · ${MB(j.bytes)}${speed ? ' · ' + MB(speed) + '/초' : ''}${left ? ' · 남은 시간 ' + fmtT(left) : ''}${j.state === 'pause' ? ' · 멈춤' : ''}`;
   };
   const jobView = j => {
@@ -754,7 +1028,7 @@
     const acts = mk('div', 'display:flex;gap:6px;flex-wrap:wrap;margin-top:4px');
     if (j.state === 'done') {
       prepare(j);
-      acts.append(btn('📷 사진 앱에 저장', async () => { if (await share(j)) { j.savedAt = Date.now(); await remove(j); } }, SS.saveTo === 'photos' ? '#0a84ff' : ''),
+      acts.append(btn('📷 사진 앱에 저장', async () => { if (await share(j)) { j.sharedAt = Date.now(); await save(j); toast('사진 앱에 들어갔는지 확인한 뒤 "임시 파일 지우기"를 누르세요'); } }, SS.saveTo === 'photos' ? '#0a84ff' : ''),
         btn(j.savedAt ? '📁 다시 저장' : '📁 Downloads에 저장', () => saveToFiles(j), SS.saveTo === 'files' ? '#0a84ff' : ''),
         btn('임시 파일 지우기', () => remove(j), '#5a1f1f'));
     } else {
@@ -954,7 +1228,8 @@
     updateButton();
     if (panel && panel.isConnected) render();
     if (++tick % 10 === 0) afterDone();
-    const st = JSON.stringify({ found: candidates().length, active: running.size, mux: !!hasMux() });
+    if (tick % 3 === 0) wakeExpired();
+    const st = JSON.stringify({ found: candidates().length, active: running.size, mux: hasConv() });
     if (ROOT.dataset.kwSave !== st) ROOT.dataset.kwSave = st;
   }, 1000);
 
