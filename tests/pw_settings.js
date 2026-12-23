@@ -13,7 +13,7 @@ const SRC=require('path').join(__dirname,'../src/'); const S=n=>fs.readFileSync(
  console.log('default hidden: like=',await vis('like'),'endcard=',await vis('ce'));
  await p.click('#kr-speed'); await p.waitForTimeout(200);
  console.log('speed menu:', await p.evaluate(()=>[...document.querySelectorAll('#kr-menu > *')].map(b=>b.textContent).join(' | ')));
- await p.click('#kr-menu button:nth-of-type(3)'); await p.waitForTimeout(200);   // 1.5x
+ await p.click('#kr-menu button:nth-of-type(4)'); await p.waitForTimeout(200);   // 1.5x
  console.log('chan speeds:', await p.evaluate(()=>localStorage.getItem('krChanSpeed')), '| global:', await p.evaluate(()=>localStorage.getItem('krSpeed')));
  await p.evaluate(()=>{document.documentElement.dataset.krChan='음악채널'}); await p.waitForTimeout(1200);
  console.log('other channel label:', await p.textContent('#kr-speed'));

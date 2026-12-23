@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Page
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.15.7
+// @version      2026.12.23.1
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-page.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-page.user.js
@@ -35,7 +35,7 @@
 
   // (document-start 순간에는 <html>이 아직 없을 수 있어 그때그때 찾음)
   const root = () => document.documentElement;
-  const VERSION = '2026.12.15.7';
+  const VERSION = '2026.12.23.1';
 
   // ================= 1-2. 광고 미리 빼기 (uBlock·AdGuard의 json-prune 방식) =================
   // YouTube가 영상 정보와 함께 보내는 '광고 일정'(adPlacements·playerAds·adSlots)을 플레이어가 읽기 전에 지움
@@ -283,9 +283,9 @@
       root().dataset.krD = p.getDuration ? p.getDuration() : 0;
       const v = p.querySelector('video') || document.querySelector('video');
       updateSession(p, v);
-      const ch = (p.getVideoData && (p.getVideoData() || {}).author) || '';
-      if (ch && root().dataset.krChan !== ch) root().dataset.krChan = ch;   // yt-main 채널별 속도용
-      const vid = (p.getVideoData && (p.getVideoData() || {}).video_id) || '';
+      // yt-main 채널별 속도용: 채널 이름과 '어느 영상의 채널인지'를 항상 함께 알림 (영상이 바뀌었는데 앞 채널이 남지 않게)
+      const vd = (p.getVideoData && p.getVideoData()) || {}, ch = vd.author || '', vid = vd.video_id || '';
+      if (vid && (root().dataset.krVid !== vid || root().dataset.krChan !== ch)) { root().dataset.krChan = ch; root().dataset.krVid = vid; }
       if (vid && vid !== st.vid) { st.vid = vid; st.skips = 0; }
       if (tick % 2 === 0 && !document.hidden) { fixAudio(p, v); fixCaptions(p); }   // 1초마다, 화면이 보일 때만
       const stat = JSON.stringify(st);

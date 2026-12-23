@@ -12,7 +12,8 @@ function run(file, url, label) {
   Object.defineProperty(v, 'paused', { get: () => false });
   v.getBoundingClientRect = () => ({ left: 0, top: 0, right: 390, bottom: 220, width: 390, height: 220 });
   const ticks = []; w.setInterval = f => ticks.push(f);
-  w.matchMedia = () => ({ matches: false, addEventListener() {} });
+  w.IntersectionObserver = w.ResizeObserver = class { observe() {} unobserve() {} };   // jsdom에 없는 기능 대역
+w.matchMedia = () => ({ matches: false, addEventListener() {} });
   w.fetch = () => Promise.resolve({ ok: true, json: () => [] });
   w.GM = { getValue: async (k, dv) => dv, setValue: async () => {} };
   w.eval(fs.readFileSync(file, 'utf8'));

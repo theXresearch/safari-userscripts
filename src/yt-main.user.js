@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Main
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.15.7
+// @version      2026.12.23.1
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.user.js
@@ -30,7 +30,7 @@
   }
 
   // ================= 설정 =================
-  const SPEEDS = [1, 1.25, 1.5, 1.75, 2];               // YouTube 자체 속도 값만 사용
+  const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];               // YouTube 자체 속도 값만 사용
   const QHEIGHT = { hd2160: 2160, hd1440: 1440, hd1080: 1080, hd720: 720, large: 480, medium: 360, small: 240, tiny: 144 };   // 높은 화질부터
   const QNAME = Object.assign({ auto: '자동' }, ...Object.entries(QHEIGHT).map(([k, v]) => ({ [k]: v + 'p' })));
   // 스폰서 구간 범주 (⚙에서 각각 켜고 끔). [이름, 표시, 기본값]
@@ -46,7 +46,7 @@
   const loadJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
 
   // ================= 설정 (⚙ 버튼으로 켜고 끔, yt-page도 같은 값을 읽음) =================
-  const VERSION = '2026.12.15.7';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
+  const VERSION = '2026.12.23.1';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
   const SET = Object.assign({ prune: true, origAudio: true, sb: true, chanSpeed: true, fresh: true, rest: true, tidy: true, endCards: true,
     shortsNormal: false, swipeBack: true, capLang: '', sbCats: SB_ALL.filter(c => c[2]).map(c => c[0]) }, loadJson('krSet', {}));
   const saveSet = () => localStorage.setItem('krSet', JSON.stringify(SET));
@@ -56,13 +56,21 @@
   };
   applySet();
 
-  // 속도: 채널별로 기억(설정에서 켠 경우) → 없으면 전체 속도. 저장값은 가장 가까운 YouTube 속도로. 기본 1.25배
+  // 속도 기억 (저장값은 가장 가까운 YouTube 속도로. 기본 1.25배)
+  //  · Shorts: 채널과 관계없이 'Shorts 속도' 하나 → 한 번 바꾸면 다음 편도 그 속도
+  //  · 일반 영상: 채널별 속도(설정에서 켠 경우) → 없으면 전체 속도
   const chanSpeeds = loadJson('krChanSpeed', {});
   const nearest = s => SPEEDS.reduce((a, b) => (Math.abs(b - s) < Math.abs(a - s) ? b : a));
-  const chan = () => html.dataset.krChan || '';   // 지금 영상의 채널 이름 (yt-page가 알려 줌)
-  const getSpeed = () => nearest((SET.chanSpeed && chanSpeeds[chan()]) || +localStorage.getItem('krSpeed') || 1.25);
+  // 지금 영상의 채널 이름 (yt-page가 영상 ID와 함께 알려 줌). 앞 영상의 채널이면 빈 값 → 엉뚱한 채널에 저장·적용하지 않음
+  const chan = () => { const ds = html.dataset; return (ds.krVid && ds.krVid !== (shortsId() || vidId()) ? '' : ds.krChan) || ''; };
+  const getSpeed = () => {
+    const base = +localStorage.getItem('krSpeed') || 1.25;
+    return nearest(isShorts() ? +localStorage.getItem('krShortsSpeed') || base : (SET.chanSpeed && chanSpeeds[chan()]) || base);
+  };
   const setSpeed = x => {
-    if (SET.chanSpeed && chan()) {
+    if (isShorts()) localStorage.setItem('krShortsSpeed', x);
+    else if (SET.chanSpeed && chan()) {
+      delete chanSpeeds[chan()];                     // 최근에 고른 채널이 맨 뒤로
       chanSpeeds[chan()] = x;
       const k = Object.keys(chanSpeeds);
       if (k.length > 300) delete chanSpeeds[k[0]];   // 오래된 것부터 정리
@@ -89,7 +97,16 @@
   const playerEl = () => document.querySelector('#movie_player, #shorts-player, .html5-video-player');
   const isAd = () => { const p = playerEl(); return !!(p && p.classList.contains('ad-showing')); };
   // 오류가 나도 다음 회차는 계속 실행
-  const every = (ms, fn) => setInterval(() => { try { fn(); } catch (e) {} }, ms);
+  // 이 스크립트가 쓴 시간을 재 둠 → ⚙ 작동 상태에 '1초당 몇 ms' (1분마다 새로 셈)
+  const perf = { ms: 0, max: 0, from: Date.now(), last: null };
+  const timed = fn => {
+    const t0 = performance.now();
+    try { fn(); } catch (e) {}
+    const d = performance.now() - t0, sec = (Date.now() - perf.from) / 1000;
+    perf.ms += d; perf.max = Math.max(perf.max, d);
+    if (sec > 60) { perf.last = perf.ms / sec; perf.ms = perf.max = 0; perf.from = Date.now(); }
+  };
+  const every = (ms, fn) => setInterval(() => timed(fn), ms);
   // 화면 정리처럼 '보일 때만' 필요한 작업용: 화면이 꺼져 있거나 다른 앱에 있으면 쉼 (재생·다음 영상 기능은 every로 계속)
   const look = (ms, fn) => every(ms, () => { if (!document.hidden) fn(); });
   // 화면 요소 만들기: YouTube는 보안 정책(Trusted Types)으로 innerHTML을 막으므로 요소를 직접 만듦
@@ -126,11 +143,23 @@
   // ================= 1. 속도 =================
   // YouTube 자체 속도 기능으로만, 영상이 '실제로 재생되기 시작한 뒤'에 적용 (광고 중 제외).
   // 영상을 불러오는 도중에 속도를 바꾸면 YouTube가 영상을 다시 불러오다 플레이어가 멈춤 (디버그 기록으로 확인).
+  // 영상마다 한 번만 맞춤: 원하는 속도가 된 것을 확인하면 끝 → 그 뒤 YouTube 메뉴로 직접 바꾼 속도는 건드리지 않음.
+  // (영상을 새로 불러오면 YouTube가 1배로 되돌리므로 그때는 다시 맞춤)
+  let spdKey = '', spdTries = 0, spdOk = false;
+  const resetSpeed = () => { spdKey = pageKey(); spdTries = 0; spdOk = false; };
   const applySpeed = v => {
+    if (!(v instanceof HTMLVideoElement) || v.paused || isAd()) return;
+    if (spdKey !== pageKey()) resetSpeed();
+    if (spdOk || spdTries > 8) return;
+    spdTries++;
+    if (!isShorts() && SET.chanSpeed && html.dataset.krPage && !chan() && spdTries < 4) return;   // 채널을 알 때까지 잠깐 기다림 (최대 3초)
     const s = getSpeed();
-    if (v instanceof HTMLVideoElement && !v.paused && v.playbackRate !== s && !isAd()) cmd('speed', v, s);
+    if (v.playbackRate === s) spdOk = true; else cmd('speed', v, s);
   };
   document.addEventListener('playing', e => applySpeed(e.target), true);
+  document.addEventListener('loadedmetadata', e => { if (e.target instanceof HTMLVideoElement && !e.target.paused) resetSpeed(); }, true);
+  // 버튼 글자: 맞춘 뒤에는 실제 속도 (YouTube 메뉴로 바꾼 것도 그대로 보임)
+  const speedLabel = () => { const v = spdOk && spdKey === pageKey() && !isAd() && activeVideo(); return ((v && v.playbackRate) || getSpeed()) + 'x'; };
 
   // ================= 2. 화질·소리 기억 =================
   // 화질: YouTube '선호 화질'로 저장 → 새 영상이 처음부터 그 화질로 시작 (재생 도중 바꾸면 iOS가 멈추므로)
@@ -200,7 +229,7 @@
     /* 시청 화면: 상단 바의 'YouTube' 글자 로고를 ▶ 아이콘만 남겨 버튼 묶음(PiP·화질·속도) 자리를 만듦 */
     html[data-kr-watch] ytm-home-logo { width: 34px !important; min-width: 0 !important; overflow: hidden !important; flex: none !important; }
     html[data-kr-watch] ytm-home-logo .mobile-topbar-logo { flex: none !important; }
-    /* [설정: 화면 정리] 채널 로고: 나타나는 즉시 안 보이게 (자리는 아래 hideAvatars가 정리) */
+    /* [설정: 화면 정리] 채널 로고: 나타나는 즉시 안 보이게 (자리는 아래 avatarSize가 정리) */
     html[data-kr-tidy] :is(img[src*="yt3.ggpht.com"], img[src*="yt3.googleusercontent.com"]):not(ytm-pivot-bar-renderer *, ytm-topbar-menu-button-renderer *)
     { visibility: hidden !important; }`;
   const ensureCss = () => {
@@ -217,10 +246,10 @@
   metaWatch.observe(html, { childList: true, subtree: true });
   document.addEventListener('DOMContentLoaded', () => { removeAppMeta(); metaWatch.disconnect(); });
   const APP_TEXT = /^\s*(앱 열기|앱에서 열기|앱으로 열기|앱에서 보기|YouTube 앱|Open App|Open in app)\s*$/i;
-  const hideAppButtons = () => document.querySelectorAll('button, a, [role="button"]').forEach(b => {
+  const hideAppButton = b => {
     const t = b.textContent || '';
-    if (t.length < 30 && APP_TEXT.test(t) && b.offsetParent) b.style.setProperty('display', 'none', 'important');
-  });
+    if (t.length < 30 && APP_TEXT.test(t)) b.style.setProperty('display', 'none', 'important');
+  };
 
   // ================= 5. 다음 영상 / 다음 Shorts =================
   // 일반 영상: YouTube 자동재생이 넘기게 두고, 6초가 지나도 그대로면 '다음 영상' 명령 한 번.
@@ -254,25 +283,36 @@
   // ================= 6. Shorts 화면: 영상만 남기고 모두 숨김 =================
   // 'Shorts 한 편'의 범위 = 페이지 제목(document.title) 글자가 들어 있는 가장 작은 상자
   // → YouTube 화면 구조가 바뀌어도 다른 Shorts나 페이지 전체를 잘못 숨기지 않음.
+  // 숨기는 방법: 영상에서 '한 편' 상자까지 올라가며, 길목에 있는 상자의 '옆 상자'만 숨김 (안쪽 요소를 하나하나 훑지 않음)
+  const hasText = (root, t) => {
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n; (n = w.nextNode());) if (n.nodeValue.trim().startsWith(t)) return true;
+    return false;
+  };
   const tidyShorts = (v, key) => {
     const keep = v.closest('#shorts-player, .html5-video-player') || v.parentElement;
+    if (v.__krItemKey !== key) { v.__krItemKey = key; v.__krItem = null; v.__krItemTry = 0; }   // 편이 바뀌면 범위를 새로 찾음
     let item = v.__krItem;
-    if (v.__krItemKey !== key || !item || !item.isConnected) {   // 편이 바뀌면 범위를 새로 찾음
+    if (!item || !item.isConnected) {
+      // 제목이 아직 안 바뀌었을 수 있어 몇 번 다시 찾되, 계속 못 찾으면 그만 (매초 페이지 전체를 뒤지지 않게)
+      if (v.__krItemTry++ > 10) return;
       const t = (document.title || '').replace(/\s*-\s*YouTube\s*$/i, '').trim().slice(0, 12);
-      item = keep;
-      while (item && item !== document.body &&
-             !(t && [...item.querySelectorAll('*')].some(e => !e.children.length && (e.textContent || '').trim().startsWith(t)))) {
-        item = item.parentElement;
+      if (!t) return;
+      for (item = keep; item && item !== document.body; item = item.parentElement) {
+        if (item.getElementsByTagName('video').length > 1) return;   // 다른 Shorts까지 포함 → 잘못 숨기지 않게 다음에 다시
+        if (hasText(item, t)) break;
       }
-      // 제목이 아직 안 바뀌었거나 범위가 다른 Shorts까지 포함하면 다음에 다시 (잘못 숨기지 않게)
-      if (!item || item === document.body || item.querySelectorAll('video').length > 1) return;
-      v.__krItem = item; v.__krItemKey = key;
+      if (!item || item === document.body) return;
+      v.__krItem = item;
     }
-    item.querySelectorAll('*').forEach(e => {
-      if (e.dataset.krHid || keep.contains(e) || e.contains(keep)) return;   // 영상 안쪽·영상을 감싼 상자는 유지
-      e.style.setProperty('display', 'none', 'important');
-      e.dataset.krHid = '1';
-    });
+    for (let e = keep; e && e !== item; e = e.parentElement) {
+      if (e.dataset.krHid) { e.style.removeProperty('display'); delete e.dataset.krHid; }        // 영상이 숨긴 상자 안으로 옮겨 온 경우
+      for (const x of e.parentElement.children) {
+        if (x === e || x.dataset.krHid) continue;
+        x.style.setProperty('display', 'none', 'important');
+        x.dataset.krHid = '1';
+      }
+    }
   };
 
   // ================= 7. 연속 재생 1시간마다 휴식 =================
@@ -309,11 +349,13 @@
     if (lastPlay && now - lastPlay > IDLE_RESET_MS) played = 0;
     played += dt; lastPlay = now;
     if (played >= BREAK_MS) { resting = true; cmd('pause', v); showRest(v); }
-    if (now - lastBreakSave > 5000) {
+    if (now - lastBreakSave > 30000) {
       lastBreakSave = now;
       localStorage.setItem('krBreak', JSON.stringify({ played, lastPlay }));
     }
   };
+
+  window.addEventListener('pagehide', () => localStorage.setItem('krBreak', JSON.stringify({ played, lastPlay })));
 
   // ================= 7-2. 취침 타이머 =================
   // ⚙에서 15·30·60분 뒤 또는 '이 영상 끝나면' 멈춤 (화면이 꺼져 있어도 동작). 멈추면 타이머는 꺼짐.
@@ -339,6 +381,39 @@
     });
   };
 
+  // ================= 8-1. 새로 생긴 화면 요소만 한 번씩 처리 =================
+  // YouTube는 볼수록 목록·Shorts가 화면에 계속 쌓임. 예전처럼 1초마다 전체를 다시 훑으면 볼수록 느려짐 →
+  // 새로 생기거나 내용이 바뀐 부분만 모아 두었다가(0.2초) 그 안에서만 찾아 처리. 가만히 있으면 일하지 않음.
+  const newTasks = [];                                      // [찾을 요소 이름, 할 일]
+  const onNew = (sel, fn) => newTasks.push([sel, fn]);
+  const changed = new Set();
+  let flushTimer = 0;
+  const flush = () => timed(() => {
+    flushTimer = 0;
+    if (document.hidden || !changed.size) return;           // 화면이 꺼져 있으면 모아만 두고, 켜지면 1초 루프가 처리
+    const all = new Set([...changed].filter(e => e.isConnected));
+    changed.clear();
+    const inside = e => { for (let p = e.parentElement; p; p = p.parentElement) if (all.has(p)) return true; return false; };
+    const roots = [...all].filter(e => !inside(e) && !e.closest('#movie_player, #shorts-player, [id^="kr-"]'));   // 플레이어 안·이 스크립트의 버튼은 제외
+    newTasks.forEach(([sel, fn]) => {
+      const found = new Set();
+      roots.forEach(r => {
+        const up = r.closest(sel); if (up) found.add(up);   // 안쪽 글자만 바뀐 경우
+        r.querySelectorAll(sel).forEach(e => found.add(e));
+      });
+      found.forEach(e => { try { fn(e); } catch (err) {} });
+    });
+    roots.forEach(r => { try { cleanHeader(r); } catch (err) {} });
+  });
+  const touch = e => { if (e) changed.add(e); if (!flushTimer) flushTimer = setTimeout(flush, 200); };
+  const rescan = () => touch(document.body);                // 다른 화면으로 옮겼거나 설정을 바꾼 경우: 한 번만 전체
+  new MutationObserver(ms => {
+    ms.forEach(m => {
+      if (m.type === 'childList') m.addedNodes.forEach(n => (n.nodeType === 1 ? touch(n) : n.nodeType === 3 && touch(n.parentElement)));
+      else touch(m.type === 'characterData' ? m.target.parentElement : m.target);
+    });
+  }).observe(html, { childList: true, characterData: true, attributes: true, attributeFilter: ['src', 'href'], subtree: true });
+
   // ================= 8-2. 홈 화면: 이미 본 영상·반복 노출 영상 숨김 → 새 영상이 위로 =================
   // · 이미 본 영상: 썸네일에 빨간 시청 막대가 있는 영상
   // · 반복 노출: 화면에 실제로 보인 횟수를 셈(같은 영상은 10분에 한 번만) → SEEN_MAX번 이상이면 다음부터 숨김
@@ -354,34 +429,40 @@
     const m = a && (a.getAttribute('href') || '').match(/(?:v=|\/shorts\/)([\w-]{11})/);
     return m && m[1];
   };
-  const freshFeed = () => {
-    if (!SET.fresh || location.pathname !== '/') return;
-    const now = Date.now();
-    const items = new Set([...document.querySelectorAll(FEED_ITEM)].map(e => e.closest('ytm-rich-item-renderer') || e));
-    items.forEach(el => {
-      const id = feedId(el);
-      if (!id) return;
-      let e = seen[id];
-      if (e && now - e.f > SEEN_DAYS * 864e5) { delete seen[id]; e = null; seenDirty = true; }
-      if (el.__krId !== id) {               // 처음 나타남(또는 칸이 다른 영상으로 바뀜) → 숨길지 결정
-        el.__krId = id;
-        el.__krHide = !!(el.querySelector(WATCHED) || (e && e.n >= SEEN_MAX));
-        el.style.display = el.__krHide ? 'none' : '';
-      }
-      if (el.__krHide) return;
-      const r = el.getBoundingClientRect();
-      if (r.height > 0 && r.top < innerHeight && r.bottom > 0) {   // 화면에 실제로 보인 것만 셈
-        if (!e) e = seen[id] = { n: 0, t: 0, f: now };
-        if (now - e.t > 6e5) { e.n++; e.t = now; seenDirty = true; }
-      }
-    });
-    if (seenDirty) {
-      seenDirty = false;
-      const k = Object.keys(seen);
-      if (k.length > 3000) k.sort((a, b) => seen[a].t - seen[b].t).slice(0, k.length - 3000).forEach(x => delete seen[x]);
-      localStorage.setItem('krSeen', JSON.stringify(seen));
-    }
+  // 기록 저장은 모아서 10초에 한 번 + 페이지를 떠날 때 (저장하는 동안 화면이 멈추므로)
+  let seenTimer = 0;
+  const saveSeen = () => {
+    clearTimeout(seenTimer); seenTimer = 0;
+    if (!seenDirty) return;
+    seenDirty = false;
+    const k = Object.keys(seen);
+    if (k.length > 3000) k.sort((a, b) => seen[a].t - seen[b].t).slice(0, k.length - 3000).forEach(x => delete seen[x]);
+    localStorage.setItem('krSeen', JSON.stringify(seen));
   };
+  const seenChanged = () => { seenDirty = true; if (!seenTimer) seenTimer = setTimeout(saveSeen, 10000); };
+  window.addEventListener('pagehide', saveSeen);
+  // 화면에 실제로 보인 것만 셈: iPhone이 '화면에 들어왔다'고 알려 줄 때만 (위치를 매번 재지 않음)
+  const seenWatch = new IntersectionObserver(es => es.forEach(({ target: el, isIntersecting }) => {
+    if (!isIntersecting || location.pathname !== '/' || el.__krHide) return;
+    el.__krShown = true;
+    const now = Date.now(), e = seen[el.__krId] || (seen[el.__krId] = { n: 0, t: 0, f: now });
+    if (now - e.t > 6e5) { e.n++; e.t = now; seenChanged(); }
+  }));
+  const freshItem = item => {
+    if (!SET.fresh || location.pathname !== '/') return;
+    const el = item.closest('ytm-rich-item-renderer') || item, id = feedId(el);
+    if (!id) return;
+    const isNew = el.__krId !== id;                       // 처음 나타남(또는 칸이 다른 영상으로 바뀜)
+    if (!isNew && (el.__krShown || el.__krHide)) return;  // 이미 보여 준 것은 보는 중에 갑자기 숨기지 않음
+    let e = seen[id];
+    if (e && Date.now() - e.f > SEEN_DAYS * 864e5) { delete seen[id]; e = null; seenChanged(); }
+    el.__krId = id;
+    el.__krHide = !!(el.querySelector(WATCHED) || (e && e.n >= SEEN_MAX));
+    const d = el.__krHide ? 'none' : '';
+    if (el.style.display !== d) el.style.display = d;
+    if (isNew) { el.__krShown = false; seenWatch.unobserve(el); if (!el.__krHide) seenWatch.observe(el); }
+  };
+  onNew(FEED_ITEM, freshItem);
 
   // ================= 8-3. 목록: 조회수 빼고 업로드 시기(예: 1년 전)가 보이게 =================
   // 기본은 위 CSS(실제 화면 구조)가 처리. 여기서는 구조가 다른 목록에서만 '조회수' 글자를 찾아 그 글자만 지움.
@@ -403,110 +484,107 @@
     const sep = [nearSib(box, true), nearSib(box, false)].find(isSep);
     if (sep) blank(sep);
   };
-  const trimViews = () => {
+  const CSS_DONE = '.ytmBadgeAndBylineRendererItemByline > [aria-label^="조회수"], .ytmBadgeAndBylineRendererItemByline > [aria-label*=" views"]';
+  const trimViews = item => {
     if (isShorts()) return;
-    document.querySelectorAll(LIST_ITEM).forEach(item => {
-      if (item.__krMeta || (item.__krTry = (item.__krTry || 0) + 1) > 5) return;   // 처리 완료 / 5번 찾아도 없으면 그만
-      const walk = document.createTreeWalker(item, NodeFilter.SHOW_TEXT);
-      for (let n; (n = walk.nextNode());) {
-        const t = n.nodeValue;
-        if (!/조회수|views?|회/i.test(t) || (n.parentElement && n.parentElement.closest('h1, h2, h3, h4, [class*="headline"], [class*="title"]'))) continue;   // 제목은 건드리지 않음
-        if (n.parentElement && !n.parentElement.offsetParent) { item.__krMeta = true; break; }   // 이미 CSS로 숨겨짐
-        const parts = t.split(/\s*[•·]\s*/);
-        if (parts.length > 1) {                       // '조회수 284만회 • 1년 전'이 한 덩어리
-          const kept = parts.filter(x => !VIEWS.test(x.trim()));
-          if (kept.length === parts.length) continue;
-          n.nodeValue = kept.join(' • ');
-        } else if (VIEWS.test(t.trim())) {           // 조회수 글자만 따로 있음 → 그 글자와 구분점만 지움
-          dropText(n);
-        } else continue;
-        item.__krMeta = true;
-        break;
-      }
-    });
+    const key = feedId(item) || true;
+    if (item.__krMeta === key) return;                // 처리 완료 (칸이 다른 영상으로 바뀌면 다시)
+    const walk = document.createTreeWalker(item, NodeFilter.SHOW_TEXT);
+    for (let n; (n = walk.nextNode());) {
+      const t = n.nodeValue, p = n.parentElement;
+      if (!/조회수|views?|회/i.test(t) || (p && p.closest('h1, h2, h3, h4, [class*="headline"], [class*="title"]'))) continue;   // 제목은 건드리지 않음
+      if (p && p.closest(CSS_DONE)) { item.__krMeta = key; break; }   // CSS로 이미 숨겨짐
+      const parts = t.split(/\s*[•·]\s*/);
+      if (parts.length > 1) {                       // '조회수 284만회 • 1년 전'이 한 덩어리
+        const kept = parts.filter(x => !VIEWS.test(x.trim()));
+        if (kept.length === parts.length) continue;
+        n.nodeValue = kept.join(' • ');
+      } else if (VIEWS.test(t.trim())) {           // 조회수 글자만 따로 있음 → 그 글자와 구분점만 지움
+        dropText(n);
+      } else continue;
+      item.__krMeta = key;
+      break;
+    }
   };
+  onNew(LIST_ITEM, trimViews);
 
   // 목록에 게시일이 없으면(시청 화면 아래 관련 영상 등) yt-page가 데이터에서 모아 둔 게시일을 덧붙임
-  let dateMap = {}, dateSrc = '';
-  const addDates = () => {
-    const src = html.dataset.krDates || '';
-    if (src !== dateSrc) { dateSrc = src; try { dateMap = JSON.parse(src) || {}; } catch (e) { dateMap = {}; } }
-    document.querySelectorAll(LIST_ITEM).forEach(item => {
-      if (item.__krDated || (item.__krDateTry = (item.__krDateTry || 0) + 1) > 30) return;
-      const id = feedId(item), date = id && dateMap[id];
-      if (!date) return;                               // 아직 정보 없음 → 다음에 다시
-      item.__krDated = true;
-      if ((item.textContent || '').includes(date)) return;   // 이미 게시일이 보임
-      const host = item.querySelector('ytm-badge-and-byline-renderer, [class*="BylineRendererHost"], [class*="byline"]');
-      if (!host) return;
-      // YouTube 목록과 같은 모양(구분점 + 칸)으로 덧붙임
-      const sep = h('span', '', '•'), cell = h('span', '', h('span', '', date));
-      sep.className = 'ytmBadgeAndBylineRendererSeparator';
-      cell.className = 'ytmBadgeAndBylineRendererItemByline';
-      host.append(sep, cell);
-    });
+  let dateMap = {};
+  const undated = new Set();                           // 게시일 정보를 아직 못 받은 목록 → 정보가 오면 그때 처리
+  const addDate = item => {
+    const id = feedId(item), date = id && dateMap[id];
+    if (!id || item.__krDated === id) return;
+    if (item.__krDateEls) { item.__krDateEls.forEach(e => e.remove()); item.__krDateEls = null; }   // 칸이 다른 영상으로 바뀜
+    if (!date) return undated.add(item);
+    undated.delete(item);
+    item.__krDated = id;
+    if ((item.textContent || '').includes(date)) return;   // 이미 게시일이 보임
+    const host = item.querySelector('ytm-badge-and-byline-renderer, [class*="BylineRendererHost"], [class*="byline"]');
+    if (!host) return;
+    // YouTube 목록과 같은 모양(구분점 + 칸)으로 덧붙임
+    const sep = h('span', '', '•'), cell = h('span', '', h('span', '', date));
+    sep.className = 'ytmBadgeAndBylineRendererSeparator';
+    cell.className = 'ytmBadgeAndBylineRendererItemByline';
+    host.append(sep, cell);
+    item.__krDateEls = [sep, cell];
   };
+  const readDates = () => {
+    try { dateMap = JSON.parse(html.dataset.krDates) || {}; } catch (e) { return; }
+    [...undated].forEach(i => { if (i.isConnected) addDate(i); else undated.delete(i); });
+  };
+  readDates();
+  new MutationObserver(() => timed(readDates)).observe(html, { attributes: true, attributeFilter: ['data-kr-dates'] });
+  onNew(LIST_ITEM, addDate);
 
   // 시청 화면 '댓글' 칸 숨김 (이름표가 '댓글'인 칸만 정확히)
-  const hideComments = () => {
-    if (!SET.tidy || !vidId()) return;
-    document.querySelectorAll('h2.ytCarouselTitleViewModelTitle, yt-carousel-title-view-model h2').forEach(t => {
-      if (/^(댓글|Comments)/i.test((t.textContent || '').trim())) {
-        const box = t.closest('yt-video-metadata-carousel-view-model');
-        if (box) box.style.setProperty('display', 'none', 'important');
-      }
-    });
-  };
+  onNew('h2.ytCarouselTitleViewModelTitle, yt-carousel-title-view-model h2', t => {
+    if (!SET.tidy || !vidId() || !/^(댓글|Comments)/i.test((t.textContent || '').trim())) return;
+    const box = t.closest('yt-video-metadata-carousel-view-model');
+    if (box) box.style.setProperty('display', 'none', 'important');
+  });
 
   // 시청 화면: 필터 칩 줄('모두 · 정치 뉴스 · 추천') 숨김
   // YouTube가 칩을 펼치면(slot-open) 칩 줄이 영상 바로 밑에 떠서 제목·채널 줄을 덮음 (진단: 칩 195~243, 제목 207).
   // 기본은 위 CSS(진단으로 확인한 이름)가 숨김. 여기서는 이름이 바뀐 경우를 대비해 칩 줄 크기만 한 상자까지만 숨김
   const CHIPS = 'ytm-chip-cloud-renderer, ytm-related-chip-cloud-renderer, [class*="chip-cloud"], [class*="ChipCloud"]';
-  const hideChips = () => {
-    if (!vidId() || isShorts()) return;
-    document.querySelectorAll(CHIPS).forEach(c => {
-      if (c.closest(LIST_ITEM) || c.closest('[data-kr-chip]')) return;   // 목록 안 · 이미 숨긴 상자 안은 제외
-      const r = c.getBoundingClientRect();
-      if (!r.height) return;                          // 접혀 있거나(펼쳐지면 그때 처리) 바깥 상자만 높이가 0인 경우 → 안쪽에서 처리
-      let box = c;
-      for (let e = c.parentElement; e && e !== document.body; e = e.parentElement) {
-        if (e.getBoundingClientRect().height > r.height + 8) break;   // 칩 줄보다 큰 상자에서 멈춤
-        box = e;
-      }
-      box.dataset.krChip = '1';
-      box.style.setProperty('display', 'none', 'important');
-    });
-  };
+  // 크기가 생기거나 바뀔 때만 확인 (접혀 있던 칩이 펼쳐지는 순간)
+  const chipSize = new ResizeObserver(es => timed(() => es.forEach(({ target: c, contentRect }) => {
+    if (!c.isConnected) return chipSize.unobserve(c);
+    if (!contentRect.height || !vidId() || isShorts() || c.closest('[data-kr-chip]')) return;
+    const r = c.getBoundingClientRect();
+    let box = c;
+    for (let e = c.parentElement; e && e !== document.body; e = e.parentElement) {
+      if (e.getBoundingClientRect().height > r.height + 8) break;   // 칩 줄보다 큰 상자에서 멈춤
+      box = e;
+    }
+    box.dataset.krChip = '1';
+    box.style.setProperty('display', 'none', 'important');
+  })));
+  onNew(CHIPS, c => { if (!c.closest(LIST_ITEM)) chipSize.observe(c); });
 
   // 목록 속 광고(스폰서) 줄 숨김 — 이름을 아는 광고 칸만 숨김 (상자를 넓혀 가며 찾지 않음: 제목 영역까지 숨긴 적이 있음)
   const AD_ROW = LIST_ITEM + ', ytm-compact-promoted-item-renderer, ytm-promoted-sparkles-web-renderer, ad-slot-renderer, ytm-ad-slot-renderer';
-  const hideAdRows = () => document.querySelectorAll('.sparkles-ad-byline, badge-shape.ytBadgeShapeAd').forEach(b => {
+  onNew('.sparkles-ad-byline, badge-shape.ytBadgeShapeAd', b => {
     const row = b.closest(AD_ROW);
     if (row && !row.querySelector('#movie_player, h1, h2')) row.style.setProperty('display', 'none', 'important');
   });
+  onNew('button, a, [role="button"]', hideAppButton);
 
   // 시청 화면 제목 아래 줄: 위 CSS가 화면 구조 차이(로그인 여부 등)로 못 잡을 때를 대비해
   // '좋아요 4.6천개'·'조회수 12만회' 글자만 지움 → 뒤에 있던 YouTube 자체 게시일이 보임. 상자는 숨기지 않으므로 다른 내용에 영향 없음.
   const LIKES = /^(좋아요\s*[\d.,]+\s*[천만억]?\s*개?|[\d.,]+\s*[KMB]?\s*likes?)$/i;
-  const SKIP_HEAD = LIST_ITEM + ', #movie_player, #kr-bar, script, style';
-  let headNodes = [], headFor = '', headTries = 0;
-  const cleanHeader = () => {
-    const id = vidId();
-    if (!id || isShorts()) return;
-    if (headFor !== id) { headFor = id; headTries = 0; headNodes = []; }
-    if (headNodes.length && headNodes.every(n => n.isConnected && !n.nodeValue)) return;   // 이미 처리됨
-    if (++headTries > 30) return;                    // 30초 찾아도 없으면 그만
-    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+  const SKIP_HEAD = LIST_ITEM + ', #movie_player, [id^="kr-"], script, style, ytm-comment-thread-renderer, ytm-comment-renderer, ytm-engagement-panel';
+  function cleanHeader(root) {   // root = 새로 생긴 부분 (flush가 부름)
+    if (!vidId() || isShorts() || root.closest(SKIP_HEAD)) return;
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
       acceptNode: n => {
         if (n.nodeType === 1) return n.matches(SKIP_HEAD) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
         const t = n.nodeValue.trim();
-        return LIKES.test(t) || VIEWS.test(t) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+        return t.length < 40 && (LIKES.test(t) || VIEWS.test(t)) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
       }
     });
-    const found = [];
-    for (let n; (n = walk.nextNode());) { n.nodeValue = ''; found.push(n); }
-    if (found.length) { headNodes = found; headTries = 0; }
-  };
+    for (let n; (n = walk.nextNode());) n.nodeValue = '';
+  }
 
   // ================= 8-4. 채널 로고 숨김 (모든 화면) =================
   // 채널 로고는 영상 썸네일(i.ytimg.com)과 달리 yt3.ggpht.com / yt3.googleusercontent.com에서 옴 → 주소로 정확히 구분.
@@ -514,23 +592,26 @@
   // 아래쪽 메뉴의 '내 페이지' 아이콘(내 계정)은 그대로 둠.
   const AVATAR_IMG = 'img[src*="yt3.ggpht.com"], img[src*="yt3.googleusercontent.com"]';
   const KEEP_AVATAR = 'ytm-pivot-bar-renderer, ytm-topbar-menu-button-renderer';
-  const hideAvatars = () => SET.tidy && document.querySelectorAll(AVATAR_IMG).forEach(img => {
-    if (img.__krAv || img.closest(KEEP_AVATAR)) return;
-    const r = img.getBoundingClientRect();
-    if (!r.width) return;                          // 아직 화면에 그려지지 않음 → 다음에 다시
-    img.__krAv = true;
-    if (r.width > 120 || Math.abs(r.width - r.height) > 4) {   // 정사각형 작은 그림만 로고 (채널 배너·게시물 사진은 다시 보이게)
-      img.style.setProperty('visibility', 'visible', 'important');
-      return;
-    }
-    let box = img;
-    for (let e = img.parentElement; e && e !== document.body; e = e.parentElement) {
-      const q = e.getBoundingClientRect();
-      if (q.width > r.width + 16 || q.height > r.height + 16) break;   // 로고보다 큰 상자(제목 등 포함)에서 멈춤
-      box = e;
-    }
-    box.style.setProperty('display', 'none', 'important');
-  });
+  // 그림이 화면에 그려져 크기가 생긴 순간 한 번 처리. 크기를 모두 잰 뒤 한꺼번에 숨김 (하나씩 재고 숨기면 배치 계산이 그만큼 반복됨)
+  const avatarSize = new ResizeObserver(es => timed(() => {
+    const jobs = [];
+    es.forEach(({ target: img }) => {
+      const r = img.getBoundingClientRect();
+      if (img.isConnected && !r.width) return;       // 아직 화면에 그려지지 않음 → 크기가 생기면 다시 알려 줌
+      avatarSize.unobserve(img);
+      if (!img.isConnected || !SET.tidy) return;
+      if (r.width > 120 || Math.abs(r.width - r.height) > 4) return jobs.push([img, false]);   // 정사각형 작은 그림만 로고 (채널 배너·게시물 사진은 다시 보이게)
+      let box = img;
+      for (let e = img.parentElement; e && e !== document.body; e = e.parentElement) {
+        const q = e.getBoundingClientRect();
+        if (q.width > r.width + 16 || q.height > r.height + 16) break;   // 로고보다 큰 상자(제목 등 포함)에서 멈춤
+        box = e;
+      }
+      jobs.push([box, true]);
+    });
+    jobs.forEach(([e, hide]) => (hide ? e.style.setProperty('display', 'none', 'important') : e.style.setProperty('visibility', 'visible', 'important')));
+  }));
+  onNew(AVATAR_IMG, img => { if (SET.tidy && !img.closest(KEEP_AVATAR)) avatarSize.observe(img); });
 
   // ================= 9. 스폰서 구간 (SponsorBlock) =================
   // 구간 정보를 받아 <html data-kr-sb>에 넣어 두면, 건너뛰기는 yt-page가 영상 시간이 바뀔 때마다 처리.
@@ -763,7 +844,7 @@
   // ================= 11. 시청 화면: 아래로 내리면 영상도 함께 위로 (고정 해제) =================
   // YouTube는 세로 화면에서 플레이어를 위쪽에 고정(fixed/sticky)해 둠 → 내린 만큼 플레이어를 위로 밀어 올려
   // 아래 목록을 화면 전체로 보게 함. 화면 위치만 옮기므로 재생·소리는 그대로 계속됨.
-  // (영상 밑 필터 칩 줄은 hideChips가 숨김) Shorts·가로 전체화면에서는 동작하지 않음.
+  // (영상 밑 필터 칩 줄은 chipSize가 숨김) Shorts·가로 전체화면에서는 동작하지 않음.
   const unstick = (() => {
     let boxes = [], scroller = null;
     // 스크롤 양: 페이지 전체가 스크롤되는 경우와, YouTube가 화면 크기의 상자 안에서 스크롤하는 경우(로그인 화면 등에서 확인) 모두
@@ -864,7 +945,7 @@
       vids.find(v => { const r = v.getBoundingClientRect(); return r.height > 0 && r.top < innerHeight / 2 && r.bottom > innerHeight / 2; }) ||
       vids[0];
   };
-  let lastKey = null, adSkips = 0;
+  let lastKey = null, adSkips = 0, lastPath = location.pathname + location.search;
 
   // 영상 하단 진행 표시 (Shorts·일반 영상): 얇은 막대 + 왼쪽 아래 작은 "현재 / 전체" (오른쪽 버튼과 겹치지 않게)
   // 보기만 함(터치는 영상으로 통과). 광고 중·전체화면 조작 막대가 보일 때는 숨김.
@@ -898,12 +979,13 @@
         `position:absolute;top:0;height:100%;background:#ffd400;left:${a / d * 100}%;width:${Math.max(0.5, (e - a) / d * 100)}%`)));
     }
     const left = Math.max(0, r.left), right = Math.min(innerWidth, r.right);
-    b.style.display = 'block';
-    b.style.left = left + 'px';
-    b.style.width = (right - left) + 'px';
-    b.style.top = (Math.min(r.bottom, innerHeight) - b.offsetHeight) + 'px';
+    const css = (k, x) => { if (b.style[k] !== x) b.style[k] = x; };   // 바뀐 것만 고침
+    css('display', 'block'); css('left', left + 'px'); css('width', (right - left) + 'px');
+    if (!b.__krH) b.__krH = b.offsetHeight;            // 높이는 한 번만 잼
+    css('top', (Math.min(r.bottom, innerHeight) - b.__krH) + 'px');
     t = Math.min(t, d);
-    b.firstChild.textContent = `${fmt(t)} / ${fmt(d)}`;
+    const label = `${fmt(t)} / ${fmt(d)}`;
+    if (b.firstChild.textContent !== label) b.firstChild.textContent = label;
     track.firstChild.style.width = (t / d * 100) + '%';
   };
 
@@ -931,12 +1013,12 @@
   let progRaf = 0;
   document.addEventListener('timeupdate', e => {
     if (progRaf || document.hidden || e.target.tagName !== 'VIDEO') return;
-    progRaf = requestAnimationFrame(() => { progRaf = 0; try { progBar(activeVideo(), isAd()); } catch (err) {} });
+    progRaf = requestAnimationFrame(() => { progRaf = 0; timed(() => progBar(activeVideo(), isAd())); });
   }, true);
 
   let barRaf = 0;   // 스크롤 중에도 버튼이 영상을 바로 따라가도록
   document.addEventListener('scroll', () => {
-    if (!barRaf) barRaf = requestAnimationFrame(() => { barRaf = 0; try { placeBar(); } catch (e) {} });
+    if (!barRaf) barRaf = requestAnimationFrame(() => { barRaf = 0; timed(placeBar); });
   }, { capture: true, passive: true });
 
   every(1000, () => {
@@ -945,6 +1027,13 @@
     const ad = isAd();
     trackBreak(active, ad);
     checkSleep(active);
+    const path = location.pathname + location.search;
+    if (path !== lastPath) {                     // 다른 화면으로 옮김 → 한 번만 전체 확인 (Shorts끼리 넘길 때는 새로 생긴 것만)
+      if (!(isShorts() && lastPath.startsWith('/shorts/'))) rescan();
+      if (lastPath === '/') saveSeen();
+      lastPath = path;
+    }
+    if (changed.size && !flushTimer) flush();    // 화면이 꺼져 있는 동안 모인 것
     if (!document.hidden) {                      // 화면 표시용은 보일 때만 (표시 오류가 나도 아래 기능은 계속 동작)
       try { progBar(active, ad); } catch (e) {}
       try { placeBar(); } catch (e) {}
@@ -967,6 +1056,7 @@
       if (!v.__krEnd) { v.__krEnd = true; v.addEventListener('ended', () => onEnded(v)); }
     });
     if (!active) return;
+    applySpeed(active);          // 이 영상에 아직 속도를 못 맞췄으면 다시
     updateFs(active);
     const fb = document.getElementById('kr-fsbar');
     if (fb && !pseudoFs.video()) fb.style.display = 'none'; else updateFsBar();
@@ -990,12 +1080,11 @@
     const id = vidId();
     if (!SET.sb || !SET.sbCats.length) { sbFor = null; sbSegs = []; delete html.dataset.krSb; }
     else if (id && html.dataset.krPage && sbFor !== id) loadSB(id);
-    applySpeed(active);   // 채널이 바뀌어 속도가 다르면 맞춤 (재생 중일 때만)
   });
 
   // 가벼운 화면 정리는 2초마다
   every(2000, () => dismissStill(activeVideo()));          // '계속 시청' 창은 화면이 꺼져 있어도 닫아야 함
-  look(2000, () => { hideAppButtons(); removeAppMeta(); });
+  look(2000, removeAppMeta);
   look(2000, unstick);
 
   // ================= 버튼 묶음: PiP / 화질 / 속도 (위치는 placeBar) =================
@@ -1100,10 +1189,11 @@
         if (!html.dataset.krPage && q !== 'auto') toast(`${QNAME[q]} 저장됨 · 다음 영상부터 적용`);
       });
     }],
-    ['kr-speed', () => getSpeed() + 'x', () => {
-      const caption = SET.chanSpeed && chan() ? [[null, `'${chan().slice(0, 14)}' 채널에 기억`]] : [];
+    ['kr-speed', speedLabel, () => {
+      const caption = [[null, isShorts() ? '모든 Shorts에 기억' : SET.chanSpeed && chan() ? `'${chan().slice(0, 14)}' 채널에 기억` : '모든 영상에 기억']];
       openMenu(document.getElementById('kr-speed'), caption.concat(SPEEDS.map(x => [x, x + 'x'])), getSpeed(), x => {
         setSpeed(x);
+        resetSpeed(); spdTries = 4;   // 고른 순간 바로 적용
         applySpeed(activeVideo());
         const b = document.getElementById('kr-speed'); if (b) b.textContent = x + 'x';
       });
@@ -1115,7 +1205,7 @@
     ['prune', '광고 일정 미리 빼기', '광고가 아예 예약되지 않게 함. YouTube가 광고 차단 경고를 띄우면 끄세요', true],
     ['origAudio', '자동 더빙 끄기', 'AI 더빙 대신 원래 음성으로'],
     ['sb', '스폰서 구간 건너뛰기', '광고·홍보·인트로 등 (SponsorBlock)'],
-    ['chanSpeed', '채널별 속도 기억', '속도를 고르면 그 채널에만 적용'],
+    ['chanSpeed', '채널별 속도 기억', '속도를 고르면 그 채널에만 적용 (Shorts는 채널과 관계없이 하나로 기억)'],
     ['fresh', '홈: 본 영상·반복 영상 숨김', '새 영상이 위로', true],
     ['rest', '1시간 연속 재생 시 휴식', ''],
     ['tidy', '좋아요·댓글·채널 로고 숨김', '', true],
@@ -1144,7 +1234,7 @@
         : c === 'fail' ? [warn, '자막을 켜지 못함'] : [no, '자막 확인 중']);
       L.push(!SET.sb ? [no, '스폰서 건너뛰기: 꺼짐'] : sbFor !== id ? [no, '스폰서 구간 받는 중']
         : sbSegs.length ? [ok, `스폰서 구간 ${sbSegs.length}개 · ${st.skips || 0}번 건너뜀`] : [ok, '이 영상엔 등록된 스폰서 구간 없음']);
-      L.push([ok, `속도 ${getSpeed()}x · ${SET.chanSpeed && chanSpeeds[chan()] ? `'${chan().slice(0, 14)}' 채널 기억` : '기본 속도'}`]);
+      L.push([ok, `속도 ${speedLabel()} · ${SET.chanSpeed && chanSpeeds[chan()] ? `'${chan().slice(0, 14)}' 채널 기억` : '기본 속도'}`]);
       L.push([st.ms ? ok : no, st.ms ? '잠금 화면 버튼 연결됨' : '잠금 화면 버튼 연결 대기']);
     }
     // 화면 구조 점검: 이 스크립트가 기대하는 YouTube 화면 요소가 있는지
@@ -1154,6 +1244,8 @@
       : location.pathname === '/' ? [['홈 목록', 'ytm-rich-item-renderer, ytm-video-with-context-renderer']] : [];
     const miss = need.filter(([, sel]) => !document.querySelector(sel)).map(([n]) => n);
     if (need.length) L.push(miss.length ? [warn, `화면 구조 바뀜: ${miss.join(', ')}을(를) 못 찾음`] : [ok, '화면 구조 정상']);
+    const cost = perf.last !== null ? perf.last : perf.ms / Math.max(1, (Date.now() - perf.from) / 1000);
+    L.push([cost > 50 ? warn : ok, `이 스크립트가 쓰는 시간: 1초당 ${cost.toFixed(1)}ms · 화면 요소 ${document.getElementsByTagName('*').length.toLocaleString()}개`]);
     L.push([no, `버전 ${VERSION}`]);
     return L;
   };
@@ -1218,7 +1310,7 @@
       sw.addEventListener('click', () => {
         SET[k] = !SET[k];
         saveSet();
-        applySet(); paint();
+        applySet(); paint(); rescan();
         if (reload) reloadBtn.style.display = 'block';
       });
       sheet.appendChild(row(h('div', 'flex:1', h('div', '', label + (reload ? ' *' : '')), desc ? h('div', 'color:#999;font-size:12px;margin-top:2px', desc) : ''), sw));
@@ -1274,8 +1366,5 @@
     // 버튼 글자 갱신 (PiP 상태, 영상·채널이 바뀌어 달라진 화질·속도)
     BUTTONS.forEach(([id, label]) => { const b = document.getElementById(id), t = label(); if (b && b.textContent !== t) b.textContent = t; });
   });
-  look(1000, freshFeed);
-  look(1000, () => { trimViews(); addDates(); });
-  look(1000, () => { cleanHeader(); hideComments(); hideAdRows(); hideChips(); });
-  look(1000, hideAvatars);
+  rescan();   // 스크립트가 시작될 때 이미 있던 화면
 });

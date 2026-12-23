@@ -25,7 +25,8 @@ function setup(url, hidden) {
   if (hidden !== undefined) Object.defineProperty(d, 'hidden', { get: () => hidden, configurable: true });
   const intervals = [], timers = [];
   w.setInterval = (f, ms) => intervals.push([f, ms]);
-  w.matchMedia = () => ({ matches: false, addEventListener() {} });
+  w.IntersectionObserver = w.ResizeObserver = class { observe() {} unobserve() {} };   // jsdom에 없는 기능 대역
+w.matchMedia = () => ({ matches: false, addEventListener() {} });
   w.fetch = () => Promise.resolve({ ok: true, json: () => [] });
   return { w, d, p, v, log, handlers, intervals, get meta() { return meta; }, get pos() { return pos; }, get state() { return state; } };
 }

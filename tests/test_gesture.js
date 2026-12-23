@@ -14,6 +14,7 @@ let yt = 100;
 Object.assign(p, { getCurrentTime: () => yt, getDuration: () => 600, getPlaybackQuality: () => 'small', isMuted: () => false,
   seekTo: t => { log.push('YouTube 이동 → ' + t + '초'); yt = t; } });
 const ticks = []; w.setInterval = f => ticks.push(f);
+w.IntersectionObserver = w.ResizeObserver = class { observe() {} unobserve() {} };   // jsdom에 없는 기능 대역
 w.matchMedia = () => ({ matches: true, addEventListener() {} });
 w.fetch = () => Promise.resolve({ ok: true, json: () => [] });
 w.eval(fs.readFileSync(dir + 'yt-page.user.js', 'utf8'));

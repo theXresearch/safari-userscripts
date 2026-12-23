@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web AdBlock
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.15.7
+// @version      2026.12.23.1
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-adblock.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-adblock.user.js
@@ -38,7 +38,7 @@
   const offsite = url => { const h = hostOf(url); return !!h && baseDomain(h) !== myBase; };
   // web-page(실드: 광고 새 창·광고 링크·몰래 이동 차단)도 같은 목록을 쓰도록 공유
   document.documentElement.dataset.kwAd = AD_NET.source + '|' + GAMBLE.source;
-  const VERSION = '2026.12.15.7';
+  const VERSION = '2026.12.23.1';
   document.documentElement.dataset.kwVerAd = VERSION;   // web-main ⚙ '업데이트 확인'용
 
   const own = el => !!(el.closest && el.closest('[id^="kw-"]'));   // 스크립트가 만든 버튼·안내창
