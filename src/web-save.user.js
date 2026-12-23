@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         Web Save
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.23.4
+// @version      2026.12.23.5
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.user.js
-// @description  일반 사이트 영상 내려받기 (데이터 없이 나중에 보기): ⬇ 한 번 → 기본 화질(1080p)로 받아 영상 제목 그대로 Downloads 폴더(파일 앱)에 저장, 저장 후 임시 파일 자동 삭제 / 🎵 소리만 받기, 다른 화질 선택, M3U8(HLS)·MP4, 암호화(AES-128) 해독, 영상·소리를 MP4 한 개로 합치고 저장 전 검사, 주소 만료 자동 복구, 이어받기, 차례 받기, 공간 확인, 임시 파일·받은 영상 모두 지우기, 받은 기록
+// @description  일반 사이트 영상 내려받기 (데이터 없이 나중에 보기): ⬇ 한 번 → 기본 화질(1080p)로 받아 영상 제목 그대로 Downloads 폴더(파일 앱)에 저장, 저장 후 임시 파일 자동 삭제 / 🎵 소리만 받기, 다른 화질 선택, M3U8(HLS)·MPD(DASH)·MP4, 자막 함께 저장, 암호화(AES-128) 해독, 영상·소리를 MP4 한 개로 합치고 저장 전 검사, 주소 만료 자동 복구, 이어받기, 차례 받기, 공간 확인, 임시 파일·받은 영상 모두 지우기, 받은 기록
 // @match        *://*/*
 // @exclude      *://*.youtube.com/*
 // @run-at       document-end
@@ -24,7 +24,7 @@
   // 받은 조각은 이 사이트의 저장 공간(IndexedDB)에 차곡차곡 쌓음 → 메모리를 적게 쓰고, 중간에 끊겨도 이어받기
   // 다 받으면 조각을 한 파일로 묶어 '파일에 저장'(파일 앱 → 다운로드) 또는 '공유'(사진 앱에 저장 등)
   const ROOT = document.documentElement;
-  const VERSION = '2026.12.23.4';
+  const VERSION = '2026.12.23.5';
   ROOT.dataset.kwVerSave = VERSION;   // web-main ⚙ '업데이트 확인'용
   const MAX_PARALLEL = 8, MIN_PARALLEL = 2;   // 동시에 받는 조각 수 (서버가 버거워하면 줄이고, 잘 되면 다시 늘림)
   const CHUNK = 4 << 20;                 // 일반 영상 파일은 4MB씩
@@ -145,11 +145,12 @@
     if (!/^#EXTM3U/.test(lines[0] || '')) throw new Error('재생 목록이 아님');
     const abs = u => new URL(u, base).href;
     if (lines.some(l => l.startsWith('#EXT-X-STREAM-INF'))) {          // 화질 목록 (master)
-      const variants = [], audio = {};
+      const variants = [], audio = {}, subs = [];
       lines.forEach((l, i) => {
         if (l.startsWith('#EXT-X-MEDIA:')) {
           const a = attrs(l.slice(13));
           if (a.TYPE === 'AUDIO' && a.URI) (audio[a['GROUP-ID']] = audio[a['GROUP-ID']] || []).push({ u: abs(a.URI), name: a.NAME || '', def: a.DEFAULT === 'YES' });
+          if (a.TYPE === 'SUBTITLES' && a.URI && a.FORCED !== 'YES') subs.push({ u: abs(a.URI), lang: a.LANGUAGE || '', name: a.NAME || '' });
         } else if (l.startsWith('#EXT-X-STREAM-INF:')) {
           const a = attrs(l.slice(18)), uri = lines.slice(i + 1).find(x => !x.startsWith('#'));
           if (!uri) return;
@@ -160,7 +161,7 @@
       });
       variants.forEach(v => { const g = audio[v.audio]; v.audioUrl = g ? (g.find(x => x.def) || g[0]).u : ''; });
       variants.sort((a, b) => (b.h - a.h) || (b.bw - a.bw));
-      return { master: true, variants };
+      return { master: true, variants, subs };
     }
     let key = null, group = 0, seq = 0, nextDur = 0, nextBr = null, lastEnd = 0, dur = 0, live = true;
     const segs = [], maps = [];           // maps = 영상 머리들, 조각의 m = 몇 번째 머리, g = 이어지는 묶음 번호 (중간 광고 등으로 끊기면 +1)
@@ -191,6 +192,254 @@
       }
     }
     return { master: false, segs, dur, maps, live };
+  };
+
+  // ================= 3-2. DASH(.mpd) 읽기 =================
+  // DASH는 목록 파일 하나에 모든 화질의 조각 주소가 들어 있음 → 화질마다 '목록주소#dash=종류,번호' 라는 이름을 붙여 HLS와 같은 모양으로 바꿈
+  // (그 뒤 받기·이어받기·주소 복구·합치기는 HLS와 같은 코드). 구간(Period)은 끊김 묶음(g)으로
+  const isoSec = t => { const m = /^P(?:(\d+)D)?(?:T(?:([\d.]+)H)?(?:([\d.]+)M)?(?:([\d.]+)S)?)?$/.exec(t || ''); return m ? (+m[1] || 0) * 86400 + (+m[2] || 0) * 3600 + (+m[3] || 0) * 60 + (+m[4] || 0) : 0; };
+  const parseMpd = (text, base) => {
+    const url = base.split('#dash=')[0], want = base.split('#dash=')[1];
+    const doc = new DOMParser().parseFromString(text, 'application/xml'), root = doc.documentElement;
+    if (!root || root.localName !== 'MPD') throw new Error('재생 목록이 아님');
+    const kids = (e, n) => [...e.children].filter(x => x.localName === n), kid = (e, n) => kids(e, n)[0];
+    const at = (n, ...es) => { for (const e of es) if (e && e.hasAttribute(n)) return e.getAttribute(n); return ''; };
+    const into = (e, b) => { const x = kid(e, 'BaseURL'); return x ? new URL(x.textContent.trim(), b).href : b; };
+    const range = r => (r ? r.split('-').map(Number) : null);
+    const live = root.getAttribute('type') === 'dynamic', total = isoSec(root.getAttribute('mediaPresentationDuration'));
+    const base0 = into(root, url), periods = kids(root, 'Period'), subs = [];
+    let locked = false, webm = false;
+    // 구간마다 { video: [화질들], audio: [소리들] }
+    const sets = periods.map((P, pi) => {
+      const next = periods[pi + 1], start = isoSec(P.getAttribute('start'));
+      const dur = isoSec(P.getAttribute('duration')) || (next && next.hasAttribute('start') ? isoSec(next.getAttribute('start')) - start : Math.max(0, total - (P.hasAttribute('start') ? start : 0)));
+      const o = { dur, video: [], audio: [] }, pb = into(P, base0);
+      kids(P, 'AdaptationSet').forEach(A => {
+        const ab = into(A, pb);
+        kids(A, 'Representation').forEach(R => {
+          const mt = at('mimeType', R, A) + ' ' + at('contentType', A) + ' ' + at('codecs', R, A), rb = into(R, ab);
+          const type = /^video|\bvideo\b/.test(mt) ? 'video' : /^audio|\baudio\b/.test(mt) ? 'audio' : '';
+          if (!type) { if (/vtt/.test(mt) && !/mp4/.test(mt) && !pi && rb !== ab) subs.push({ u: rb, lang: at('lang', A), name: '' }); return; }
+          if (kid(A, 'ContentProtection') || kid(R, 'ContentProtection')) locked = true;
+          if (/webm/.test(mt)) { webm = true; return; }              // iPhone 사진 앱이 재생하지 못하는 형식
+          o[type].push({ P, A, R, rb, type, id: at('id', R), h: +at('height', R, A) || 0, w: +at('width', R, A) || 0, bw: +at('bandwidth', R) || 0, lang: at('lang', A) });
+        });
+      });
+      return o;
+    });
+    if (locked) throw new Error('보호된 영상(DRM)이라 받을 수 없음');
+    const first = sets.find(x => x.video.length || x.audio.length);
+    if (!first) throw new Error(webm ? 'WebM 형식만 있어 받을 수 없음' : '영상 정보가 없음');
+    const segsOf = (r, dur, g, out) => {
+      const { P, A, R, rb } = r, find = n => [R, A, P].map(e => kid(e, n)).filter(Boolean);
+      const T = find('SegmentTemplate'), L = find('SegmentList');
+      const add = x => { if (g) x.g = g; out.segs.push(x); };
+      const fill = (t, num, time) => t.replace(/\$(RepresentationID|Number|Time|Bandwidth|)(?:%0(\d+)d)?\$/g, (_, k, w) => (k ? String({ RepresentationID: r.id, Number: num, Time: time, Bandwidth: r.bw }[k]).padStart(+w || 0, '0') : '$'));
+      const src = T.length ? T : L;
+      if (!src.length) {                                               // 파일 하나로 된 화질: 크기를 알아낸 뒤 4MB씩 나눔 (expand)
+        add({ u: rb, d: dur, one: true });
+        return;
+      }
+      const scale = +at('timescale', ...src) || 1, len = +at('duration', ...src) || 0, n0 = at('startNumber', ...src) === '' ? 1 : +at('startNumber', ...src);
+      const line = src.map(e => kid(e, 'SegmentTimeline')).find(Boolean), times = [];
+      if (line) {
+        const ss = kids(line, 'S'), pto = +at('presentationTimeOffset', ...src) || 0;
+        let t = 0;
+        ss.forEach((S, i) => {
+          if (S.hasAttribute('t')) t = +S.getAttribute('t');
+          const d = +S.getAttribute('d'), rr = +S.getAttribute('r') || 0, nx = ss[i + 1];
+          const stop = nx && nx.hasAttribute('t') ? +nx.getAttribute('t') : pto + dur * scale;
+          const count = rr >= 0 ? rr + 1 : Math.max(1, Math.ceil((stop - t) / d - 1e-6));   // r = -1: 다음 줄(또는 구간 끝)까지 되풀이
+          for (let k = 0; k < count && times.length < 1e5; k++) { times.push([t, d]); t += d; }
+        });
+      }
+      const addMap = m => { out.maps.push(m); return out.maps.length - 1; };
+      let m;
+      if (T.length) {
+        const init = at('initialization', ...T), media = at('media', ...T);
+        if (init) m = addMap({ u: new URL(fill(init, n0, 0), rb).href });
+        const list = line ? times : Array.from({ length: Math.ceil(dur * scale / len - 1e-6) }, (_, i) => [i * len, Math.min(len, dur * scale - i * len)]);
+        list.forEach(([t, d], i) => add(Object.assign({ u: new URL(fill(media, n0 + i, t), rb).href, d: d / scale }, m === undefined ? {} : { m })));
+      } else {
+        const I = L.map(e => kid(e, 'Initialization')).find(Boolean);
+        if (I) { m = addMap({ u: new URL(at('sourceURL', I) || rb, rb).href }); const br = range(at('range', I)); if (br) out.maps[m].br = br; }
+        L.flatMap(e => kids(e, 'SegmentURL')).forEach((S, i) => {
+          const x = { u: new URL(at('media', S) || rb, rb).href, d: (times[i] ? times[i][1] : len) / scale }, br = range(at('mediaRange', S));
+          if (br) x.br = br;
+          if (m !== undefined) x.m = m;
+          add(x);
+        });
+      }
+    };
+    // 모든 구간에서 같은 화질(번호가 같은 것, 없으면 가장 비슷한 것)을 골라 이어 붙임
+    const listOf = (type, i) => {
+      const me = first[type][i], out = { master: false, segs: [], maps: [], dur: 0, live };
+      if (!me) throw new Error('고른 화질이 목록에 없음');
+      sets.forEach((o, g) => {
+        const r = o === first ? me : o[type].find(x => x.id === me.id && x.h === me.h) || o[type].filter(x => x.lang === me.lang || type === 'video').sort((a, b) => Math.abs(a.bw - me.bw) - Math.abs(b.bw - me.bw))[0];
+        if (r) segsOf(r, o.dur, g, out);
+      });
+      out.dur = out.segs.reduce((a, x) => a + x.d, 0);
+      return out;
+    };
+    if (want) { const [type, i] = want.split(','); return listOf(type, +i); }
+    const name = (type, i) => `${url}#dash=${type},${i}`;
+    const mainAudio = first.audio.map((x, i) => ({ x, i })).sort((a, b) => (kid(b.x.A, 'Role') && at('value', kid(b.x.A, 'Role')) === 'main') - (kid(a.x.A, 'Role') && at('value', kid(a.x.A, 'Role')) === 'main'));
+    const lang = mainAudio.length ? mainAudio[0].x.lang : '';
+    const best = mainAudio.filter(a => a.x.lang === lang).sort((a, b) => b.x.bw - a.x.bw)[0];
+    const list = first.video.length ? first.video : first.audio, type = first.video.length ? 'video' : 'audio';
+    const variants = list.map((v, i) => ({ u: name(type, i), h: v.h, w: v.w, bw: v.bw + (best && type === 'video' ? best.x.bw : 0), audioUrl: best && type === 'video' ? name('audio', best.i) : '' }))
+      .sort((a, b) => (b.h - a.h) || (b.bw - a.bw));
+    const urls = new Set();                                 // 이 목록에 든 모든 조각 주소 (따로 잡힌 '영상 파일'로 보이지 않게)
+    ['video', 'audio'].forEach(t => first[t].forEach((_, i) => { const l = listOf(t, i); l.segs.concat(l.maps).forEach(x => urls.add(x.u)); }));
+    return { master: true, variants, subs, urls, dur: sets.reduce((a, x) => a + x.dur, 0), live };
+  };
+  // 목록 읽기 (HLS·DASH 공통). full = 받기용: 파일 하나로 된 화질을 4MB 범위들로 나눔
+  const readList = async (url, job = {}, full = false) => {
+    const text = (await getText(url.split('#dash=')[0], job)).replace(/^\uFEFF/, '').trimStart();
+    const p = /^#EXTM3U/.test(text) ? parseM3u8(text, url) : /<MPD[\s>]/.test(text.slice(0, 5000)) ? parseMpd(text, url) : parseM3u8(text, url);
+    if (!full || p.master || !p.segs.some(x => x.one)) return p;
+    const segs = [];
+    for (const x of p.segs) {
+      if (!x.one) { segs.push(x); continue; }
+      const r = await getBin(job, x.u, [0, 0]), size = +((/\/(\d+)/.exec(r.range || '') || [])[1] || 0);
+      const put = o => { const y = Object.assign({ u: x.u }, o); if (x.g) y.g = x.g; segs.push(y); };
+      if (!size) { put({ d: x.d }); continue; }             // 범위 받기를 지원하지 않는 서버 → 통째로
+      for (let a = 0; a < size; a += CHUNK) { const b = Math.min(size, a + CHUNK); put({ br: [a, b - 1], d: x.d * (b - a) / size }); }
+    }
+    return Object.assign(p, { segs });
+  };
+
+  // ================= 3-3. 자막 =================
+  // 자막(WebVTT·SRT)을 읽어 완성된 MP4 안에 '자막 트랙'으로 넣음 → 파일은 하나, 재생하는 앱에서 켜고 끔
+  const LANGS = { ko: ['kor', '한국어'], en: ['eng', '영어'], ja: ['jpn', '일본어'], zh: ['zho', '중국어'], es: ['spa', '스페인어'], fr: ['fra', '프랑스어'], de: ['deu', '독일어'], vi: ['vie', '베트남어'], th: ['tha', '태국어'], id: ['ind', '인도네시아어'], pt: ['por', '포르투갈어'], ru: ['rus', '러시아어'], it: ['ita', '이탈리아어'], ar: ['ara', '아랍어'] };
+  const lang2 = x => { x = String(x || '').toLowerCase().split(/[-_]/)[0]; return LANGS[x] ? x : Object.keys(LANGS).find(k => LANGS[k][0] === x) || (x === 'chi' ? 'zh' : x === 'fre' ? 'fr' : x === 'ger' ? 'de' : ''); };
+  const guessLang = t => { const n = re => (t.match(re) || []).length, all = t.replace(/\s/g, '').length || 1; return n(/[가-힣]/g) > all * 0.2 ? 'ko' : n(/[ぁ-ヿ]/g) > all * 0.1 ? 'ja' : n(/[一-鿿]/g) > all * 0.3 ? 'zh' : n(/\b(the|and|you|is|to)\b/gi) > 5 ? 'en' : ''; };
+  const subName = x => (LANGS[lang2(x.lang)] || [])[1] || x.name || '자막';
+  const toSec = t => t.replace(',', '.').split(':').reduce((a, x) => a * 60 + parseFloat(x), 0);
+  // → { cues: [시작, 끝, 글], shift: 영상 시각 기준으로 옮길 값 (HLS 조각의 X-TIMESTAMP-MAP) | null }
+  const parseCues = text => {
+    const cues = [], map = /X-TIMESTAMP-MAP=(.*)/.exec(text);
+    let shift = null;
+    if (map) { const m = /MPEGTS:(\d+)/.exec(map[1]), l = /LOCAL:([\d:.]+)/.exec(map[1]); if (m) shift = +m[1] / 90000 - (l ? toSec(l[1]) : 0); }
+    text.replace(/\r\n?/g, '\n').split(/\n{2,}/).forEach(b => {
+      const m = /((?:\d+:)?\d+:\d+[.,]\d+)\s*-->\s*((?:\d+:)?\d+:\d+[.,]\d+)[^\n]*\n([\s\S]+)/.exec(b);
+      if (!m) return;
+      const t = m[3].replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&(lrm|rlm);/g, '').replace(/&amp;/g, '&').trim();
+      if (t && !/\.(jpe?g|png|webp)(#|$)/i.test(t)) cues.push([toSec(m[1]), toSec(m[2]), t]);   // 미리보기 그림 목록은 자막이 아님
+    });
+    return { cues, shift };
+  };
+  const loadSub = async (j, sub) => {
+    const net = { net: j.net, state: 'run' }, text = await getText(sub.u, net);
+    let parts = [parseCues(text)];
+    if (/^\uFEFF?#EXTM3U/.test(text)) {
+      const pl = parseM3u8(text, sub.u), us = [...new Set(pl.segs.map(x => x.u))].slice(0, 5000);
+      parts = new Array(us.length);
+      let k = 0;
+      await Promise.all(Array.from({ length: 6 }, async () => { while (k < us.length) { const i = k++; parts[i] = parseCues(await getText(us[i], net)); } }));
+    }
+    const seen = new Set(), cues = [];
+    parts.forEach(p => p.cues.forEach(([a, b, t]) => { const key = a.toFixed(2) + t; if (!seen.has(key)) { seen.add(key); cues.push([a, b, t, p.shift]); } }));   // 조각 경계에 겹쳐 적힌 자막은 한 번만
+    return cues;
+  };
+  const u8of = (...xs) => { const a = xs.map(x => (typeof x === 'string' ? new TextEncoder().encode(x) : x instanceof Uint8Array ? x : new Uint8Array(x))); return join(a, a.reduce((n, x) => n + x.length, 0)); };
+  const be = (n, v) => { const o = new Uint8Array(n); for (let i = n - 1; i >= 0; i--) { o[i] = v % 256; v = Math.floor(v / 256); } return o; };
+  const box = (type, ...xs) => { const b = u8of(...xs); return u8of(be(4, b.length + 8), type, b); };
+  const full = (type, flags, ...xs) => box(type, be(4, flags), ...xs);
+  // tx3g(아이폰·VLC·nPlayer가 읽는 MP4 자막) 트랙 하나 만들기. cues = 겹치지 않게 정리 전 [시작, 끝, 글], pos = 자막 글이 놓일 파일 위치
+  const subTrack = (id, cues, lang, first, w, h, movieScale, pos) => {
+    const cut = [...new Set(cues.flatMap(c => [Math.round(c[0] * 1000), Math.round(c[1] * 1000)]).concat(0))].sort((a, b) => a - b);
+    const sorted = cues.slice().sort((a, b) => a[0] - b[0]), samples = [], times = [];
+    let lo = 0;
+    for (let i = 0; i + 1 < cut.length; i++) {              // 시간을 잘게 나눠, 그 순간 떠 있는 자막을 모두 한 조각으로 (빈 시간은 빈 조각)
+      const a = cut[i], b = cut[i + 1];
+      while (lo < sorted.length && sorted[lo][1] * 1000 <= a && sorted[lo][0] * 1000 < a) lo++;
+      const on = [];
+      for (let k = lo; k < sorted.length && Math.round(sorted[k][0] * 1000) <= a; k++) if (Math.round(sorted[k][1] * 1000) >= b) on.push(sorted[k][2]);
+      const t = new TextEncoder().encode(on.join('\n')).slice(0, 2000);
+      samples.push(u8of(be(2, t.length), t)); times.push(b - a);
+    }
+    samples.push(be(2, 0)); times.push(100);                // 끝에 빈 조각 → 마지막 자막이 제때 사라짐
+    const data = u8of(...samples), dur = cut[cut.length - 1] + 100, n = samples.length;
+    const code = [...((LANGS[lang] || ['und'])[0])].reduce((a, c) => a * 32 + c.charCodeAt(0) - 96, 0);
+    const mat = ty => u8of(be(4, 65536), be(12, 0), be(4, 65536), be(8, 0), be(4, ty * 65536), be(4, 0x40000000));
+    const sh = Math.round(h * 0.2);
+    const entry = box('tx3g', be(6, 0), be(2, 1), be(4, 0), [1, 255], [0, 0, 0, 0], be(4, 0), be(2, sh), be(2, w), be(4, 0), be(2, 1), [0, Math.max(12, Math.round(h * 0.05))], [255, 255, 255, 255], box('ftab', be(2, 1), be(2, 1), [10], 'Sans-Serif'));
+    const trak = box('trak',
+      full('tkhd', first ? 3 : 2, be(8, 0), be(4, id), be(4, 0), be(4, Math.round(dur * movieScale / 1000)), be(8, 0), be(2, 0), be(2, 3), be(4, 0), mat(h - sh), be(4, w * 65536), be(4, sh * 65536)),
+      box('mdia', full('mdhd', 0, be(8, 0), be(4, 1000), be(4, dur), be(2, code), be(2, 0)), full('hdlr', 0, be(4, 0), 'sbtl', be(12, 0), 'Subtitle', [0]),
+        box('minf', full('nmhd', 0), box('dinf', full('dref', 0, be(4, 1), full('url ', 1))),
+          box('stbl', full('stsd', 0, be(4, 1), entry), full('stts', 0, be(4, n), ...times.map(t => u8of(be(4, 1), be(4, t)))), full('stsc', 0, be(4, 1), be(4, 1), be(4, n), be(4, 1)),
+            full('stsz', 0, be(4, 0), be(4, n), ...samples.map(x => be(4, x.length))), full('co64', 0, be(4, 1), be(8, pos))))));
+    return { trak, data };
+  };
+  // 완성된 MP4(저장 공간 key의 조각들) 끝에 자막과 새 목차(moov)를 덧붙이고, 옛 목차는 '빈칸'으로 바꿈 → 영상 부분은 전혀 다시 쓰지 않음
+  const embedSubs = async (key, tracks) => {
+    const parts = await DB.parts(key, true), file = new Blob(parts.map(x => x[1])), size = file.size;
+    const read = async (a, b) => new Uint8Array(await file.slice(a, b).arrayBuffer());
+    const num = (b, p, n) => { let v = 0; for (let i = 0; i < n; i++) v = v * 256 + b[p + i]; return v; };
+    let at = -1, len = 0;
+    for (let p = 0; p + 8 <= size;) {
+      const hd = await read(p, p + 16), t = String.fromCharCode(...hd.subarray(4, 8));
+      let n = num(hd, 0, 4);
+      if (n === 1) n = num(hd, 8, 8); else if (n === 0) n = size - p;
+      if (n < 8) break;
+      if (t === 'moof') throw new Error('조각 MP4');
+      if (t === 'moov' && num(hd, 0, 4) !== 1) { at = p; len = n; }
+      p += n;
+    }
+    if (at < 0 || len > 64 << 20) throw new Error('MP4 목차를 찾지 못함');
+    const moov = await read(at, at + len), kids = [];
+    for (let p = 8; p + 8 <= len;) { const n = num(moov, p, 4); if (n < 8) break; kids.push([String.fromCharCode(...moov.subarray(p + 4, p + 8)), p, n]); p += n; }
+    const mv = kids.find(k => k[0] === 'mvhd'), v1 = moov[mv[1] + 8] === 1, scale = num(moov, mv[1] + 12 + (v1 ? 16 : 8), 4), idAt = mv[1] + mv[2] - 4;
+    let id = num(moov, idAt, 4), w = 0, h = 0;
+    kids.filter(k => k[0] === 'trak').forEach(k => {        // 화면 크기 = 영상 트랙의 tkhd 끝에 적힌 가로·세로
+      const n = num(moov, k[1] + 8, 4), e = k[1] + 8 + n, a = num(moov, e - 8, 2), b = num(moov, e - 4, 2);
+      if (a > w) { w = a; h = b; }
+      const v = moov[k[1] + 16] === 1; id = Math.max(id, num(moov, k[1] + 20 + (v ? 16 : 8), 4) + 1);
+    });
+    if (id > 1e6) id = 100;
+    let pos = size + 8;
+    const made = tracks.map((t, i) => { const m = subTrack(id + i, t.cues, t.lang, !i, w || 640, h || 360, scale, pos); pos += m.data.length; return m; });
+    moov.set(be(4, id + tracks.length), idAt);
+    const tail = u8of(box('mdat', ...made.map(m => m.data)), box('moov', moov.subarray(8), ...made.map(m => m.trak)));
+    await DB.putPart(key, parts[parts.length - 1][0] + 1, new Blob([tail]));
+    let p = 0;
+    for (const [i, b] of parts) {                           // 옛 목차의 이름 'moov' → 'free' (조각 경계에 걸쳐 있어도)
+      const n = b.size || b.byteLength;
+      if (at + 8 > p && at + 4 < p + n) {
+        const u = new Uint8Array(b instanceof Blob ? await b.arrayBuffer() : b.slice(0));
+        for (let k = 0; k < 4; k++) { const q = at + 4 + k - p; if (q >= 0 && q < n) u[q] = 'free'.charCodeAt(k); }
+        await DB.putPart(key, i, new Blob([u]));
+      }
+      p += n;
+    }
+    return size + tail.length;
+  };
+  // 이 작업의 자막을 모두 받아 넣음. line = 영상 묶음이 완성본에 놓인 자리 [{ src, dur, off }], base = 영상의 첫 시각
+  // 자막이 실패해도 영상 저장은 그대로 (이유만 알림)
+  const addSubs = async (j, key, line, base) => {
+    if (!j.subs || !j.subs.length) return 0;
+    const tracks = [];
+    for (const sub of j.subs) {
+      try {
+        const cues = [];
+        (await loadSub(j, sub)).forEach(([a, b, t, shift]) => {
+          const d = shift === null ? 0 : shift - base, x = a + d, y = Math.min(b + d, x + 60);
+          const G = line ? line.find(g => x < g.src + g.dur && y > g.src) : { src: 0, off: 0 };       // 빠진 광고 구간의 자막은 버림
+          if (G && y > x) cues.push([Math.max(0, x - G.src + G.off), Math.max(0.05, y - G.src + G.off), t]);
+        });
+        const last = cues.reduce((m, c) => Math.max(m, c[1]), 0);
+        if (!cues.length || (sub.side && j.dur && last > j.dur + 60)) continue;        // 빈 자막, 다른 영상의 자막
+        tracks.push({ cues: j.dur ? cues.filter(c => c[0] < j.dur) : cues, lang: lang2(sub.lang) || guessLang(cues.slice(0, 200).map(c => c[2]).join(' ')) });
+      } catch (e) { j.subErr = e.message; }
+    }
+    if (!tracks.length) return 0;
+    tracks.sort((a, b) => (b.lang === 'ko') - (a.lang === 'ko'));                       // 한국어를 기본 자막으로
+    const size = await embedSubs(key, tracks);
+    j.subsIn = tracks.map(t => subName({ lang: t.lang }));
+    return size;
   };
 
   // ================= 4. 암호 해독 (AES-128, iPhone 자체 암호 기능) =================
@@ -255,6 +504,7 @@
       if (lists[1].length) lists[0].forEach(G => { delete G.tracks.audio; });   // 소리가 따로 오면 그쪽 것을 씀
       // 본편과 형식(크기·소리)이 다른 묶음은 중간에 끼운 광고 → 섞으면 그 뒤 화면·소리가 깨지므로 뺌 (전체의 40% 미만일 때만)
       let cutSec = 0;
+      lists.forEach(L => { let t = 0; L.forEach(G => { G.src = t; t += G.dur; }); });   // 원래 목록에서의 자리 (자막 시각 맞춤용)
       const main = {};
       lists.forEach((L, n) => ['video', 'audio'].forEach(type => {
         const sum = {};
@@ -361,6 +611,9 @@
         await pour(lists.flatMap(L => [...new Set(L.flatMap(types))].map(t => [t, L])));
       }
       await out.finalize();
+      // 자막 넣기
+      let subSize = 0;
+      try { subSize = await addSubs(j, outId, lists[0].map(G => ({ src: G.src, dur: G.dur, off: G.off })), lists[0][0].base); } catch (e) { j.subErr = e.message; }
       // 검사: 완성본을 다시 열어 영상·소리가 모두 있고 길이가 맞는지
       const want = j.dur - cutSec, chk = openIn(new Blob(await DB.parts(outId)), [M.MP4]);
       for (const type of need) {
@@ -368,7 +621,7 @@
         if (!d) throw new Error(`검사 실패: ${type === 'video' ? '화면' : '소리'}이 없음`);
         if (want && Math.abs(d - want) > Math.max(5, want * 0.03)) throw new Error(`검사 실패: ${type === 'video' ? '화면' : '소리'} 길이 ${fmtT(d)} (원래 ${fmtT(want)})`);
       }
-      return { bytes: end, need, cutSec, codecs: need.map(type => (lists.flat().find(G => G.tracks[type]) || { tracks: { [type]: {} } }).tracks[type].codec) };
+      return { bytes: subSize || end, need, cutSec, codecs: need.map(type => (lists.flat().find(G => G.tracks[type]) || { tracks: { [type]: {} } }).tracks[type].codec) };
     } finally { [...inputs].forEach(closeIn); }
   };
 
@@ -405,11 +658,11 @@
   };
   const freshLists = async (j, url) => {                  // url에서 이 작업과 같은 영상·소리 목록 [영상, 소리]
     const net = { net: j.net };
-    const p = parseM3u8(await getText(url, net), url);
+    const p = await readList(url, net, true);
     if (!p.master) return [p];
     const v = p.variants.find(x => x.h === j.vh && (!j.bw || Math.abs(x.bw - j.bw) < j.bw * 0.05)) || (j.vh && p.variants.filter(x => x.h === j.vh)[0]);
     if (!v) return [];
-    const get = async u => parseM3u8(await getText(u, net), u);
+    const get = u => readList(u, net, true);
     return j.fromAudio ? [await get(v.audioUrl || v.u)] : v.audioUrl ? [await get(v.u), await get(v.audioUrl)] : [await get(v.u)];
   };
   const adopt = (j, ls) => {
@@ -442,8 +695,9 @@
   };
   const waitUrl = new Map();                              // 새 주소를 기다리는 작업: 작업ID → 이미 살펴본 주소들
 
-  const checkSeg = (j, u8) => {
+  const checkSeg = (s, u8) => {
     if (!u8.length) throw new Error('빈 조각을 받음');
+    if (s.br) return u8;                                  // 큰 파일의 한 부분은 어떤 값으로도 시작할 수 있음
     if (u8[0] === 0x3C) throw httpError(403);             // '<' = 영상 대신 안내 페이지(HTML)를 보냄 → 주소 만료와 같게 처리
     // 소리 조각 앞의 ID3 꼬리표는 떼어 냄 (이어 붙이면 중간에 끼어 변환을 방해)
     if (u8[0] === 0x49 && u8[1] === 0x44 && u8[2] === 0x33 && u8.length > 10) {
@@ -483,7 +737,7 @@
         if (w >= j.par) { await sleep(200); continue; }   // 지금은 줄여서 받는 중
         const i = todo.shift();
         try {
-          const u8 = checkSeg(j, await get(() => j.segs[i])), blob = new Blob([u8]);
+          const u8 = checkSeg(j.segs[i], await get(() => j.segs[i])), blob = new Blob([u8]);
           if (!j.fmt) j.fmt = u8[0] === 0x47 ? 'ts' : 'mp4';                    // 변환하지 못했을 때 그대로 저장할 형식
           await DB.putPart(j.id, i, blob);
           j.bytes += blob.size; j.done++; since++;
@@ -552,6 +806,7 @@
     }
     if (j.state !== 'run') return;
     if (!j.bytes) throw new Error('빈 파일을 받음');
+    if (j.fmt === 'mp4' && !j.subsIn) try { const n = await addSubs(j, j.id, null, 0); if (n) j.bytes = n; } catch (e) { j.subErr = e.message; }   // 자막을 넣을 수 없는 MP4면 영상만
     j.state = 'done';
   };
 
@@ -682,7 +937,7 @@
     prepare(j).catch(() => {});                            // 미리 준비 → 누르는 즉시 공유 화면 (기다리다 iPhone이 막는 일 방지)
     if (j.fmt === 'ts' || j.fmt === 'webm') { go.textContent = '📁 파일 앱에 저장'; go.dataset.files = '1'; }   // 사진 앱이 받지 않는 형식
     bar.append(mk('div', 'display:flex;gap:8px;align-items:center', mk('div', 'flex:1;word-break:break-all', `✓ 다 받았습니다${pend.length > 1 ? ` (${pend.length}개)` : ''}: ${fileName(j)}`),
-      btn('✕', () => bar.remove())), go, j.warn ? mk('div', 'color:#ffd60a;font-size:12px;margin-top:6px', '⚠ ' + j.warn) : mk('div', 'color:#999;font-size:12px;margin-top:6px', (j.cutSec ? `중간 광고 ${j.cutSec}초를 뺐습니다. ` : '') + '다음 화면에서 "비디오 저장"을 누르면 사진 앱에서 바로 볼 수 있습니다'));
+      btn('✕', () => bar.remove())), go, j.warn ? mk('div', 'color:#ffd60a;font-size:12px;margin-top:6px', '⚠ ' + j.warn) : mk('div', 'color:#999;font-size:12px;margin-top:6px', (j.cutSec ? `중간 광고 ${j.cutSec}초를 뺐습니다. ` : '') + (j.subsIn ? `💬 자막(${j.subsIn.join(', ')})은 파일 앱·VLC·nPlayer에서 켤 수 있습니다. ` : '') + '다음 화면에서 "비디오 저장"을 누르면 사진 앱에서 바로 볼 수 있습니다'));
     document.body.appendChild(bar);
   };
   // iPhone은 공유 화면에서 무엇을 골랐는지 알려 주지 않음 → 저장됐는지 확인받은 뒤에만 임시 파일을 지움
@@ -760,7 +1015,7 @@
     if (c.t === 'file') return Object.assign(base, { kind: 'file', url: c.u });
     const url = v ? v.u : c.u;
     const load = async u => {
-      const pl = parseM3u8(await getText(u, base), u);
+      const pl = await readList(u, base, true);
       if (pl.master) throw new Error('재생 목록 구조가 예상과 다름');
       if (pl.live) throw new Error('실시간 방송은 받을 수 없음 (끝이 정해진 영상만)');
       if (!pl.segs.length) throw new Error('영상 조각이 없음');
@@ -821,6 +1076,7 @@
       await remove((running.get(o.id) || {}).j || o);
     }
     const j = await newJob(c, v);
+    j.subs = subsFor(c, p);
     start(j);
     toast(`${v && v.h ? v.h + 'p로 ' : ''}받기 시작 — 다 받으면 ${SS.saveTo === 'files' ? 'Downloads 폴더에 자동 저장' : '사진 앱에 저장할 수 있습니다'}`);
   };
@@ -853,25 +1109,42 @@
   const candidates = () => {
     const all = new Map();
     const add = (u, t, at, v) => {
-      if (!u || !/^https?:/.test(u)) return;
+      if (!u || t === 'sub' || !/^https?:/.test(u)) return;
       if (all.has(u)) { if (v) all.get(u).v = 1; } else all.set(u, { u, t, at: at || 0, v: v ? 1 : 0 });
     };
     try { JSON.parse(ROOT.dataset.kwMedia || '[]').forEach(m => { if (!m.page || m.page === location.href) add(m.u, m.t, m.at, m.v); }); } catch (e) {}
     fromFrames.forEach((ms, src) => { if (src && src.closed) return; ms.forEach(m => { if ((m.at || 0) >= pageCut) add(m.u, m.t, m.at, m.v); }); });
     document.querySelectorAll('video, video source').forEach(v => {
       const s = v.currentSrc || v.src || '';
-      if (s && !/^blob:/.test(s)) add(s, /m3u8/i.test(s) ? 'hls' : 'file', Date.now(), !v.paused || v.currentTime > 1);
+      if (s && !/^blob:/.test(s)) add(s, /m3u8|\.mpd([?#]|$)/i.test(s) ? 'hls' : 'file', Date.now(), !v.paused || v.currentTime > 1);
     });
     try {
       const t0 = performance.timeOrigin || (Date.now() - performance.now());
-      performance.getEntriesByType('resource').forEach(r => { const at = t0 + r.startTime; if (at >= pageCut && /\.m3u8([?#]|$)/i.test(r.name)) add(r.name, 'hls', at); });
+      performance.getEntriesByType('resource').forEach(r => { const at = t0 + r.startTime; if (at >= pageCut && /\.(m3u8|mpd)([?#]|$)/i.test(r.name)) add(r.name, 'hls', at); });
     } catch (e) {}
     return [...all.values()];
   };
+  // 이 페이지에 따로 있는 자막 파일: <track> 표시, 플레이어가 불러온 .vtt·.srt (그림 목록 등 자막이 아닌 것은 받을 때 걸러짐)
+  const sideSubs = () => {
+    const m = new Map(), add = (u, lang, name) => { if (/^https?:/.test(u) && (!m.has(u) || lang)) m.set(u, { u, lang: lang || '', name: name || '', side: true }); };
+    const bad = /thumb|sprite|preview|storyboard|chapter/i;
+    const seen = [];
+    try { seen.push(...JSON.parse(ROOT.dataset.kwMedia || '[]').filter(x => !x.page || x.page === location.href)); } catch (e) {}
+    fromFrames.forEach(ms => seen.push(...ms.filter(x => (x.at || 0) >= pageCut)));
+    const files = seen.filter(x => x.t === 'sub' && !bad.test(x.u));
+    if (files.length <= 8) files.forEach(x => add(x.u));     // 더 많으면 잘게 나뉜 자막 조각들 → 하나의 자막으로 볼 수 없음
+    document.querySelectorAll('track[src]').forEach(t => { if (!/^(metadata|chapters)$/.test(t.kind) && !bad.test(t.src)) add(t.src, t.srclang, t.label); });
+    return [...m.values()];
+  };
+  // 받을 자막: 목록에 적힌 것 우선, 없으면 페이지에 따로 있는 것 (한국어 먼저, 최대 6개, 지금 보는 영상일 때만)
+  const subsFor = (c, p) => {
+    const own = (p && p.subs) || [], list = own.length ? own : c.main === false ? [] : sideSubs();
+    return list.slice().sort((a, b) => (lang2(b.lang) === 'ko') - (lang2(a.lang) === 'ko') || (lang2(b.lang) === 'en') - (lang2(a.lang) === 'en')).slice(0, 6);
+  };
   const inspect = c => {
     if (c.t !== 'hls') return Promise.resolve(null);
-    if (!parsed.has(c.u)) parsed.set(c.u, getText(c.u).then(t => parseM3u8(t, c.u)).then(async p => {
-      if (p.master && p.variants[0]) {     // 화질 목록이면 한 화질의 목록을 읽어 영상 길이를 알아 둠
+    if (!parsed.has(c.u)) parsed.set(c.u, readList(c.u).then(async p => {
+      if (p.master && p.variants[0] && !p.urls) {     // 화질 목록이면 한 화질의 목록을 읽어 영상 길이를 알아 둠
         const v = await inspect({ u: p.variants[0].u, t: 'hls' });
         if (v && !v.error) { p.dur = v.dur; p.live = v.live; }
       }
@@ -885,6 +1158,7 @@
     const info = await Promise.all(cs.map(inspect));
     const inMaster = new Set();
     info.forEach(p => p && p.master && p.variants.forEach(v => { inMaster.add(v.u); if (v.audioUrl) inMaster.add(v.audioUrl); }));
+    info.forEach(p => { if (p && p.urls) p.urls.forEach(u => inMaster.add(u)); });
     // 재생 목록 안의 조각·머리 파일(init.mp4, 조각 .mp4)은 따로 보이지 않게
     info.forEach(p => { if (p && p.segs) { p.segs.forEach(x => inMaster.add(x.u)); p.maps.forEach(m => inMaster.add(m.u)); } });
     const list = cs.map((c, i) => ({ c, p: info[i] })).filter(x => !inMaster.has(x.c.u))
@@ -943,6 +1217,8 @@
         list.appendChild(go(`${v === def ? '★ ' : ''}${v.h ? v.h + 'p' : '화질 ' + MB(v.bw / 8) + '/초'}${est ? '  ·  약 ' + MB(est) : ''}`, () => begin(c, p, v), v === def));
       });
     } else list.appendChild(go(`영상 받기${p && p.dur ? '  ·  ' + fmtT(p.dur) : ''}`, () => begin(c, p, null), true));
+    const subs = subsFor(c, p);
+    if (subs.length) list.appendChild(mk('div', 'color:#aaa;font-size:13px', `💬 자막도 영상 안에 함께 저장: ${[...new Set(subs.map(subName))].join(', ')}`));
     if (c.t !== 'file') list.appendChild(go('🎵 소리만 받기', () => beginAudio(c, p)));
     if (more) list.appendChild(go('↔ 이 영상이 아니면: 다른 영상 고르기', () => { showMore.others = true; openPanel(); }));
     list.querySelectorAll('button').forEach(b => { b.style.cssText += 'width:100%;padding:13px;font-size:16px;text-align:left;'; });
@@ -1012,7 +1288,7 @@
     const left = speed && j.kind === 'hls' && j.done ? (j.total - j.done) * (j.bytes / j.done) / speed : 0;
     if (j.state === 'done') {
       const mins = j.savedAt && SS.autoClean ? Math.max(1, Math.ceil((CLEAN_MS - (Date.now() - j.savedAt)) / 60000)) : 0;
-      return `${j.savedAt ? '✓ 저장함' : '완료'} · ${MB(j.bytes)}${j.dur ? ' · ' + fmtT(j.dur) : ''}${j.codecs ? ` · 화면·소리 검사 통과 (${j.codecs.join('+')})` : ''}${j.cutSec ? ` · 중간 광고 ${j.cutSec}초 뺌` : ''}${j.warn ? ' · ⚠ ' + j.warn : ''}${mins ? ` · 임시 파일 ${mins}분 뒤 자동 삭제` : ''}`;
+      return `${j.savedAt ? '✓ 저장함' : '완료'} · ${MB(j.bytes)}${j.dur ? ' · ' + fmtT(j.dur) : ''}${j.codecs ? ` · 화면·소리 검사 통과 (${j.codecs.join('+')})` : ''}${j.cutSec ? ` · 중간 광고 ${j.cutSec}초 뺌` : ''}${j.subsIn ? ` · 💬 ${j.subsIn.join(', ')}` : j.subErr ? ' · 자막은 넣지 못함' : ''}${j.warn ? ' · ⚠ ' + j.warn : ''}${mins ? ` · 임시 파일 ${mins}분 뒤 자동 삭제` : ''}`;
     }
     if (j.state === 'error') return '⚠ ' + j.err;
     if (j.state === 'queue') return '차례 기다리는 중';

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web AdBlock
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.23.4
+// @version      2026.12.23.5
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-adblock.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-adblock.user.js

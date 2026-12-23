@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Page
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.23.4
+// @version      2026.12.23.5
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-page.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-page.user.js
@@ -143,17 +143,18 @@
   const noteMedia = (url, hint, v) => {
     let u;
     try { u = new URL(String(url || ''), location.href).href; } catch (e) { return; }
-    if (!/^https?:/.test(u) || /\.(ts|m4s|aac|key|vtt|jpg|png)([?#]|$)/i.test(u) || /\/init[^/]*\.mp4/i.test(u)) return;   // 조각·머리 파일·자막·그림은 제외
-    const t = hint || (/\.m3u8|m3u8/i.test(u) ? 'hls' : /\.(mp4|m4v|mov|webm)([?#]|$)/i.test(u) ? 'file' : '');
+    if (!/^https?:/.test(u) || /\.(ts|m4s|aac|key|jpg|png)([?#]|$)/i.test(u) || /\/init[^/]*\.mp4/i.test(u)) return;   // 조각·머리 파일·자막·그림은 제외
+    const t = hint || (/m3u8|\.mpd([?#]|$)/i.test(u) ? 'hls' : /\.(vtt|srt)([?#]|$)/i.test(u) ? 'sub' : /\.(mp4|m4v|mov|webm)([?#]|$)/i.test(u) ? 'file' : '');
     if (!t) return;
     const i = media.findIndex(m => m.u === u);
     if (i >= 0 && (media[i].v || !v)) return;           // 이미 적힌 주소
     if (i >= 0) media.splice(i, 1);
     media.push(Object.assign({ u, t, at: Date.now(), page: location.href }, v ? { v: 1 } : {}));
-    if (media.length > 30) media.shift();
+    // 자막 조각(.vtt)이 수백 개인 영상도 있어, 넘치면 자막부터 버림 (영상 주소가 밀려나지 않게)
+    if (media.length > 30) { const k = media.findIndex(m => m.t === 'sub'); media.splice(k >= 0 ? k : 0, 1); }
     if (!mediaTimer) mediaTimer = setTimeout(publishMedia, 300);
   };
-  const MEDIA_CT = /mpegurl/i;
+  const MEDIA_CT = /mpegurl|dash\+xml/i;
   try {
     const of = window.fetch;
     window.fetch = function (...a) {
@@ -180,14 +181,14 @@
     const d = [];
     document.querySelectorAll('video').forEach(v => {
       const s = v.currentSrc || v.src || '';
-      if (s && !/^blob:/.test(s)) noteMedia(s, /m3u8/i.test(s) ? 'hls' : 'file', watched(v));
+      if (s && !/^blob:/.test(s)) noteMedia(s, /m3u8|\.mpd([?#]|$)/i.test(s) ? 'hls' : 'file', watched(v));
       if (watched(v) && isFinite(v.duration) && v.duration > 10) d.push(Math.round(v.duration));
     });
     if (String(d) !== String(durs)) { durs = d; if (!mediaTimer) mediaTimer = setTimeout(publishMedia, 300); }
   }, 2000);
 
   if (window.top !== window.self) return;   // 아래는 바깥 페이지에서만
-  const VERSION = '2026.12.23.4';
+  const VERSION = '2026.12.23.5';
   const markReady = () => { if (document.documentElement) { document.documentElement.dataset.kwPage = shield ? 'on' : 'off'; document.documentElement.dataset.kwVerPage = VERSION; } else setTimeout(markReady, 10); };
   markReady();   // web-main에게 '동작 중'과 실드 상태를 알림
 
