@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web AdBlock
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.23.1
+// @version      2026.12.23.2
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-adblock.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-adblock.user.js
@@ -38,7 +38,7 @@
   const offsite = url => { const h = hostOf(url); return !!h && baseDomain(h) !== myBase; };
   // web-page(실드: 광고 새 창·광고 링크·몰래 이동 차단)도 같은 목록을 쓰도록 공유
   document.documentElement.dataset.kwAd = AD_NET.source + '|' + GAMBLE.source;
-  const VERSION = '2026.12.23.1';
+  const VERSION = '2026.12.23.2';
   document.documentElement.dataset.kwVerAd = VERSION;   // web-main ⚙ '업데이트 확인'용
 
   const own = el => !!(el.closest && el.closest('[id^="kw-"]'));   // 스크립트가 만든 버튼·안내창
@@ -83,13 +83,19 @@
     if (root.matches && root.matches(AD_NODES) && bad(root)) { root.remove(); count(); return; }
     if (root.querySelectorAll) root.querySelectorAll(AD_NODES).forEach(n => { if (bad(n)) { n.remove(); count(); } });
   };
-  let dirty = true;   // 페이지에 변화가 있었는지 → 있을 때만 전체 검사 (배터리 절약)
+  // 새로 생긴 부분만 모아 두었다가 그 안에서만 광고를 찾음 (페이지 전체를 되풀이해 훑지 않음 → 긴 페이지에서도 가벼움)
+  // 부분마다 두 번 확인: 바로 한 번, 다음 차례에 한 번 더 (글자·그림이 늦게 채워지는 광고). 그림은 다 불러온 순간 그 자리만 다시
+  const fresh = new Map();                                  // 새로 생긴 요소 → 남은 확인 횟수
+  const look = (n, times) => { if (n) fresh.set(n, Math.max(times, fresh.get(n) || 0)); };
   new MutationObserver(ms => {
-    ms.forEach(m => m.addedNodes.forEach(n => { if (n.nodeType === 1) killAdNodes(n); }));
-    dirty = true;
+    ms.forEach(m => m.addedNodes.forEach(n => {
+      if (n.nodeType === 1) { killAdNodes(n); look(n, 2); } else if (n.nodeType === 3) look(n.parentElement, 1);
+    }));
   }).observe(document.documentElement, { childList: true, subtree: true });
 
-  // ================= 3. 전체 검사 =================
+  document.addEventListener('load', e => { if (e.target.nodeType === 1 && /^(IMG|IFRAME)$/.test(e.target.tagName)) look(e.target, 1); }, true);
+
+  // ================= 3. 광고 찾기 =================
   const POPUP_TEXT = /(subscribe|newsletter|sign up for|disable (your )?ad ?block|ad ?blocker detected|turn off (your )?ad ?block|whitelist|광고\s?차단|애드블록|구독하|뉴스레터|앱 설치|앱에서 보기|앱으로 보기|알림을 받|cookie|쿠키)/i;
   const LABEL = /^(광고|광고·제휴|AD|Ad|Ads|Advertisement|Advertising|Sponsored|Promoted|Promotion|스폰서|협찬|파워링크|파트너스|Partner content)$/;
   const IAB = [[300, 250], [320, 50], [320, 100], [728, 90], [468, 60], [336, 280], [300, 600], [160, 600],
@@ -134,8 +140,13 @@
   const floating = () => {
     const vh = innerHeight, area = innerWidth * vh;
     let removedOverlay = false;
-    document.querySelectorAll('body *').forEach(el => {
-      if (!el.isConnected || own(el) || el.dataset.kwHidden) return;
+    // 화면을 촘촘히 짚어(가로 5 × 세로 약 14곳) 그 자리에 실제로 놓인 것만 확인 → 페이지가 아무리 길어도 드는 시간이 같음
+    const hit = new Set();
+    for (let y = 6; y < vh; y += Math.max(24, vh / 14)) for (let i = 0; i < 5; i++)
+      document.elementsFromPoint(innerWidth * (i + 0.5) / 5, y).reverse().forEach(e => hit.add(e));   // 바깥 상자부터
+    [1, 0.5, 0].forEach(k => document.elementsFromPoint(4 + (innerWidth - 8) * k, vh - 8).reverse().forEach(e => hit.add(e)));
+    hit.forEach(el => {
+      if (el === document.body || el === document.documentElement || !el.isConnected || own(el) || el.dataset.kwHidden) return;
       // 영상 자체(영상만 전체화면 기능 포함)와 재생 중인 영상이 든 상자는 절대 숨기지 않음
       if (el.matches('video, canvas, [class~="kw-fs"]') || [...el.querySelectorAll('video')].some(v => !v.paused && v.videoWidth >= 400)) return;
       const pos = getComputedStyle(el).position;
@@ -174,11 +185,12 @@
   };
 
   // (c) "광고·Sponsored" 표시가 붙은 본문 광고 → 그 표시를 감싼 상자 통째로 숨김
-  const labeled = () => {
-    document.querySelectorAll('body span, body div, body small, body p, body a, body em, body b, body i, body label')
+  const within = (root, sel) => [...(root.matches(sel) ? [root] : []), ...root.querySelectorAll(sel)];
+  const labeled = root => {
+    within(root, 'span, div, small, p, a, em, b, i, label')
       .forEach(el => {
-        if (el.children.length || own(el) || !el.offsetHeight || el.offsetHeight > 24) return;
-        if (!LABEL.test((el.textContent || '').trim())) return;
+        if (el.children.length || !LABEL.test((el.textContent || '').trim())) return;   // 글자부터 확인 (크기 재기는 그다음)
+        if (own(el) || !el.offsetHeight || el.offsetHeight > 24) return;
         let box = el, lv = 0;
         while (box.parentElement && !STOP.test(box.parentElement.tagName) && lv < 6 &&
                box.parentElement.getBoundingClientRect().height < innerHeight * 0.6) {
@@ -213,31 +225,41 @@
       hide(p);
     }
   };
-  const banners = () => {
-    document.querySelectorAll('img, a[style*="background"], div[style*="background-image"]').forEach(m => {
+  const banners = root => {
+    within(root, 'img, a[style*="background"], div[style*="background-image"]').forEach(m => {
       if (own(m) || m.closest('[data-kw-hidden]') || !isBanner(m)) return;
       const target = m.closest('a[href]') || m;
       hide(target);
       collapse(target);
     });
-    document.querySelectorAll('iframe[src]').forEach(f => {
+    within(root, 'iframe[src]').forEach(f => {
       if (!f.dataset.kwHidden && isIabSize(f.offsetWidth, f.offsetHeight) && isForeign(f.src)) { hide(f); collapse(f); }
     });
   };
 
-  // 1.5초마다 확인: 변화가 있었거나 6초가 지났을 때만 전체 검사, 화면이 꺼져 있으면 쉼
-  let quiet = 0;
+  // 1.5초마다: 떠 있는 광고·라이브캠 영상 확인(가벼움) + 새로 생긴 부분 확인. 화면이 꺼져 있으면 쉼
+  // 숨어 있다가 나중에 나타나는 광고 대비: 처음, 그리고 30초마다 한 번 페이지 전체 (바뀐 것이 있었을 때만)
+  let lastFull = 0, touched = true;
   setInterval(() => {
     if (!document.body || document.hidden) return;
     ensurePickButton();
-    if (!dirty && ++quiet < 4) return;
-    dirty = false; quiet = 0;
     applyCss();
-    killAdNodes(document.body);
     adVideos();
     floating();
-    labeled();
-    banners();
+    if (fresh.size) touched = true;
+    if (touched && Date.now() - lastFull > 30000) { lastFull = Date.now(); touched = false; fresh.clear(); look(document.body, 2); }
+    const now = [...fresh].filter(([n]) => n.isConnected);
+    fresh.clear();
+    const all = new Set(now.map(([n]) => n));
+    now.forEach(([n, times]) => {
+      if (times > 1) look(n, times - 1);
+      for (let p = n.parentElement; p; p = p.parentElement) if (all.has(p)) return;   // 더 큰 부분에서 이미 확인
+      if (own(n)) return;
+      killAdNodes(n);            // 처음부터 있었거나, 주소가 나중에 채워진 광고 칸
+      if (!n.isConnected) return;
+      labeled(n);
+      banners(n);
+    });
   }, 1500);
 
   // ================= 4. 직접 지정해서 숨기기 (🚫 버튼) + 사이트별 실드 켜기/끄기 =================

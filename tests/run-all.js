@@ -8,11 +8,11 @@ const EXPECT = {
   // ── YouTube ──
   pw_phase1: [/initial PR keys: videoDetails/, /fetch player pruned: \{"streamingData"/, /SB url uses prefix: true/,
               /player log: audio en-orig \| play \| seek 20/, /marks on progress bar: 1/, /errors: \[\]/],
-  pw_settings: [/buttons: PiP,240p,1\.25x,⚙/, /chan speeds: \{"강의채널":1\.5\}/, /other channel label: 1\.25x/,
+  pw_settings: [/buttons: PiP,240p,1\.25x,⬇,⚙/, /chan speeds: \{"강의채널":1\.5\}/, /other channel label: 1\.25x/,
                 /back to 강의채널 label: 1\.5x/, /after off: like= inline endcard= block/, /errors: \[\]/],
   pw_phase3: [/gear label: 🌙 영상 끝/, /SB refetch cats: \["selfpromo"/, /sleep end → cmds: 1 pause \| gear after: ⚙/,
               /double-tap cmds: .*seek:90.*seek:110/, /web fs double-tap: left→ 90 \| right x2→ 110 \| middle exits fs: true → false/, /errors: \[\]/],
-  pw_phase4: [/✓ 광고 일정 1건 제거/, /✓ 원래 음성으로 바꿈/, /✓ 자막 켬: 한국어/, /✓ 화면 구조 정상/, /버전 2026\.12\.23\.1/,
+  pw_phase4: [/✓ 광고 일정 1건 제거/, /✓ 원래 음성으로 바꿈/, /✓ 자막 켬: 한국어/, /✓ 화면 구조 정상/, /버전 2026\.12\.23\.2/,
               /shorts link click → \/watch\?v=SHORTSID001/, /open shorts URL → \/watch\?v=SHORTSID002/,
               /✓ 실드 켜짐 · 막은 광고 창·이동 1번/, /지운 광고 1개/, /dark after off: false/, /open from 🚫 bar event: true/, /errors: \[\]/],
   pw_swipeback: [/short drag 80px: .*after: \/watch \| transform none/, /sideways drag: .*still \/watch/, /long drag 320px: .*after: \/ \| home visible: true/, /errors: \[\]/],
@@ -22,6 +22,7 @@ const EXPECT = {
   pw_chipreal: [/내렸다 다시 올림: 제목 \d+ → 제목 보임/],
   test_fsbar: [/막대 표시: 5:00 \/ 10:00/],
   test_gesture: [/YouTube 이동 → 130초/, /밀기 직후 탭 → 조작 막대 안 뜸/],
+  pw_offline: [/setup shown: true \| steps: 5/, /ready → palladium:\/\/download\?url=https%3A%2F%2Fwww\.youtube\.com%2Fwatch%3Fv%3DabcdefghijK/, /shorts one tap → .*SHORTSID001/, /bar fits: true/, /errors: \[\]/],
   test_fresh: [/1회차.*보임: abce\n/, /2-1.*보임: \(없음\)/, /4회차.*보임: fgz/, /8일 뒤.*보임: abcde/, /errors: \[\]/],
   pw_speed: [/tidy: 옆 상자 none · 다른 화면 block/, /pick caption: 모든 Shorts에 기억 → 0\.75 0\.75x/, /next short other channel: 0\.75 0\.75x/, /third short: 0\.75 \| chan map: null/,
              /own menu 2x kept: 2 2x/, /watch default: 1\.25/, /→ 1\.75 \| map: \{"강의":1\.75\} \| shorts: 0\.75/, /other channel: 1\.25 \| back: 1\.75/,
@@ -50,10 +51,13 @@ const EXPECT = {
   pw_bar: [/mode=flow/, /play handler survived: played/],
   pw_ui: [/enter fs   : seek=none play=none tools=0/, /tap center : .*paused=true/, /portrait   : .*hdr=visible/],
   pw_land: [/player kw-fs \| block/, /ad paused: true/],
+  bench_ad: [/숨김: lab=숨김 fx=숨김 corner=숨김 ov=숨김 .*ban=숨김 late=숨김 \| 기사: 보임/],
   pw_pop: [/after play: \[\]/, /after overlay: \[\]/]
 };
 
 let failed = 0;
+// 두 스크립트에 들어 있는 공통 코드가 원본(tools/shared)과 같은지
+try { execFileSync(process.execPath, [path.join(__dirname, '../tools/sync-shared.js'), '--check'], { encoding: 'utf8' }); console.log('✓ 공통 코드 일치'); } catch (e) { failed++; console.log(e.stdout); }
 // 업데이트용 .meta.js가 .user.js 머리말과 같은지 (버전을 바꾸고 tools/make-meta.js를 안 돌린 경우 잡기)
 const fs = require('fs');
 for (const f of fs.readdirSync(path.join(__dirname, '../src')).filter(n => n.endsWith('.user.js'))) {
