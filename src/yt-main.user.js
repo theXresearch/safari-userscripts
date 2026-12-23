@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Main
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.23.2
+// @version      2026.12.23.3
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.user.js
@@ -46,7 +46,7 @@
   const loadJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
 
   // ================= 설정 (⚙ 버튼으로 켜고 끔, yt-page도 같은 값을 읽음) =================
-  const VERSION = '2026.12.23.2';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
+  const VERSION = '2026.12.23.3';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
   const SET = Object.assign({ prune: true, origAudio: true, sb: true, chanSpeed: true, fresh: true, rest: true, tidy: true, endCards: true,
     shortsNormal: false, swipeBack: true, capLang: '', sbCats: SB_ALL.filter(c => c[2]).map(c => c[0]) }, loadJson('krSet', {}));
   const saveSet = () => localStorage.setItem('krSet', JSON.stringify(SET));
@@ -1259,38 +1259,8 @@
         const b = document.getElementById('kr-speed'); if (b) b.textContent = x + 'x';
       });
     }],
-    ['kr-dl', () => '⬇', () => offline()],
     ['kr-set', () => (sleepLabel() ? '🌙 ' + sleepLabel() : '⚙'), () => openSettings()]
   ];
-  // ----- ⬇ 오프라인 저장: 지금 영상 주소를 Palladium 앱(무료 오픈소스, yt-dlp 사용)으로 넘김 -----
-  // YouTube는 영상을 조각·인증값으로 나눠 보내 웹페이지 안에서는 안정적으로 받을 수 없음 → 계속 갱신되는 전용 앱에 맡김.
-  // 앱이 palladium://download?url=… 주소를 받으면 바로 받기 시작 (앱 코드에서 확인, v1.3.0 App Store 판 포함)
-  const DL_APP = 'https://apps.apple.com/us/app/palladium-media-manager/id6760206193';
-  const DL_ALLOW = 'palladium://allowlist?url=' + encodeURIComponent('https://al.getpalladium.app/all.json');
-  const sendToApp = () => {
-    const id = shortsId() || vidId();
-    if (!id) return toast('영상 화면에서 누르세요');
-    location.href = 'palladium://download?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + id);
-  };
-  const offline = () => (localStorage.getItem('krDlReady') ? sendToApp() : offlineSetup());
-  const offlineSetup = () => {
-    if (document.getElementById('kr-dlsetup')) return;
-    const big = (t, bg, fn) => { const b = h('button', `display:block;width:100%;margin-top:6px;padding:12px;border:none;border-radius:10px;background:${bg};color:#fff;font:600 15px -apple-system,sans-serif`, t); b.addEventListener('click', fn); return b; };
-    const step = (t, ...kids) => h('div', 'padding:12px 0;border-top:1px solid #333', h('div', 'font-weight:600', t), ...kids);
-    const sheet = h('div', 'position:absolute;left:0;right:0;bottom:0;max-height:85vh;overflow:auto;background:#1c1c1e;color:#fff;' +
-      'border-radius:16px 16px 0 0;padding:14px 16px calc(16px + env(safe-area-inset-bottom));font:15px/1.5 -apple-system,sans-serif;',
-      h('div', 'font:700 18px -apple-system,sans-serif;margin-bottom:4px', '⬇ 오프라인 저장 — 처음 한 번 준비'),
-      h('div', 'color:#999;font-size:13px;margin-bottom:8px', '한 번만 하면 다음부터는 ⬇를 누르는 즉시 받기 시작합니다'),
-      step('① 무료 앱 Palladium 설치', big('App Store 열기', '#3a3a3c', () => window.open(DL_APP, '_blank'))),
-      step('② 주소 허용 (앱이 열리고 자동으로 추가됨)', big('허용 목록 추가', '#3a3a3c', () => { location.href = DL_ALLOW; })),
-      step('③ 앱에서 저장 위치 고르기', h('div', 'color:#ccc;font-size:13px', 'Palladium → Settings → After Download → Save to Photos (사진 앱에 자동 저장)')),
-      step('④ 끝', big('준비 끝 — 이 영상 받기', '#0a84ff', () => { localStorage.setItem('krDlReady', '1'); wrap.remove(); sendToApp(); })),
-      big('닫기', '#3a3a3c', () => wrap.remove()));
-    const wrap = h('div', 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.55);', sheet);
-    wrap.id = 'kr-dlsetup';
-    wrap.addEventListener('click', e => { if (e.target === wrap) wrap.remove(); });
-    document.body.appendChild(wrap);
-  };
   // ----- 설정 화면 (⚙) -----
   const SET_ITEMS = [
     ['prune', '광고 일정 미리 빼기', '광고가 아예 예약되지 않게 함. YouTube가 광고 차단 경고를 띄우면 끄세요', true],
@@ -1398,8 +1368,6 @@
     paintCap();
     sheet.appendChild(row(h('div', 'flex:1', h('div', '', '자막 자동 켜기'),
       h('div', 'color:#999;font-size:12px;margin-top:2px', '고른 언어 자막을 켬. 없으면 자동 번역 (다음 영상부터)'), capBox)));
-    sheet.appendChild(row(h('div', 'flex:1', h('div', '', '⬇ 오프라인 저장 준비'),
-      h('div', 'color:#999;font-size:12px;margin-top:2px', '저장 앱(Palladium) 설치·허용 안내 다시 보기')), chip('열기', false, () => { wrap.remove(); offlineSetup(); })));
     // 작동 상태 (열려 있는 동안 1초마다 갱신)
     const statBox = h('div', 'margin-top:12px;padding:10px 12px;border-radius:10px;background:#2c2c2e;font:13px/1.55 -apple-system,sans-serif');
     statBox.id = 'kr-stat';
