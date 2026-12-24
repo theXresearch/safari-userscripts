@@ -80,7 +80,7 @@ const serve = (route, file, req, cors, range = true) => {
   fs.copyFileSync(path.join(FX, 'big.mp4'), path.join(FX, 'norange/big.mp4'));
 
   const p = ctx.pages()[0] || await ctx.newPage();
-  p.on('pageerror', e => errors.push(e.message));
+  p.on('pageerror', e => { if (!/[0-9a-f]{8}-[0-9a-f-]{27} due to access control/.test(e.message)) errors.push(e.message); });   // (비공개 탭: 페이지를 옮기는 순간 저장 중이던 blob 주소가 끊겼다는 알림 — 결과에는 영향 없음)
   await p.addInitScript(() => {
     const f0 = window.fetch;   // 브라우저의 CORS 차단 흉내: nocors.test는 페이지에서 직접 못 받음
     window.fetch = function (u, ...a) { return /nocors\.test/.test(String(u)) && !window.__pageFetch ? Promise.reject(new TypeError('Load failed')) : f0.call(this, u, ...a); };

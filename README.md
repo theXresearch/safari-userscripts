@@ -1,7 +1,7 @@
 # Safari Userscripts — iPhone에서 ReVanced처럼 YouTube 보기
 
 iPhone Safari의 [Userscripts](https://apps.apple.com/app/userscripts/id1463298887) 앱에서 쓰는 스크립트 모음입니다.
-YouTube(m.youtube.com)를 ReVanced처럼 쓰게 해 주고, 일반 사이트의 영상 보기와 광고 처리를 개선하며, 영상(M3U8·MP4)을 폰에 받아 데이터 없이 나중에 볼 수 있게 합니다.
+YouTube(m.youtube.com)를 ReVanced처럼 쓰게 해 주고, 일반 사이트의 영상 보기와 광고 처리를 개선하며, 영상(YouTube, M3U8·MPD·MP4)을 폰에 받아 데이터 없이 나중에 볼 수 있게 합니다.
 
 ## 설치
 
@@ -15,9 +15,9 @@ YouTube(m.youtube.com)를 ReVanced처럼 쓰게 해 주고, 일반 사이트의 
 | [web-main.user.js](https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-main.user.js) | 일반 사이트 | 영상 아래 버튼 줄, 두 번 탭·가로 회전 전체화면(탭하면 진행 막대), 벌려서 확대, 두 손가락 톡 PiP, 복사 방지 해제, 다크 모드 |
 | [web-page.user.js](https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-page.user.js) | 일반 사이트 | 실드(광고 새 창·몰래 이동 차단), 백그라운드 재생, 화질 적용, hls.js 늦은 로딩 대비 |
 | [web-adblock.user.js](https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-adblock.user.js) | 일반 사이트 | 광고망·광고 칸·라이브캠 광고 제거, 🚫 직접 숨김, 사이트별 실드 켜기/끄기 |
-| [web-save.user.js](https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.user.js) | 일반 사이트 | ⬇ 한 번에 영상 받기·자동 저장(제목 그대로, 1080p 기본): M3U8(HLS)·MP4, 다른 화질 선택, 암호화(AES-128) 해독, MP4 변환, 이어받기, 차례 받기, 임시 파일 자동 삭제 |
+| [web-save.user.js](https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.user.js) | 일반 사이트·YouTube | ⬇ 한 번에 영상 받기·자동 저장(제목 그대로, 1080p 기본): M3U8(HLS)·MP4, 다른 화질 선택, 암호화(AES-128) 해독, MP4 변환, 이어받기, 차례 받기, 임시 파일 자동 삭제 |
 
-YouTube용 2개와 일반 사이트용 4개는 짝으로 동작합니다. 각각 함께 설치하세요. (web-save는 web-page가 찾은 영상 주소를 씁니다)
+YouTube용 2개와 일반 사이트용 4개는 짝으로 동작합니다. 각각 함께 설치하세요. (web-save는 web-page가 찾은 영상 주소를 쓰고, YouTube에서는 yt-page가 넘겨주는 조각을 씁니다)
 
 ## 업데이트
 
@@ -42,6 +42,11 @@ Userscripts 확장 프로그램이 주기적으로 새 버전을 확인하고, �
 - 🚫 → 광고 탭 → 한 번 더 탭하면 그 사이트에서 영구 숨김. 🛡 버튼으로 그 사이트의 실드 끄기
 
 **영상 받기 (⬇)**
+
+- **YouTube**: 시청 화면·Shorts의 버튼 줄에서 ⬇ → 화질(또는 소리만) 선택 → 같은 탭이 '받기 전용 화면'으로 바뀌어 소리 없이 빠르게 넘기며 받음 → `📷 사진 앱에 저장` → `비디오 저장`. 중간에 닫혀도 그 영상에서 ⬇를 다시 누르면 이어받습니다.
+
+일반 사이트:
+
 1. 영상을 한 번 재생합니다 (재생해야 주소가 잡힙니다).
 2. 영상 아래 버튼 줄의 **⬇를 한 번** 누르면 끝입니다: 기본 화질(1080p 이하에서 가장 좋은 것)로 받고, 다 받으면 **영상 제목 그대로 자동 저장**합니다. Safari가 "다운로드할까요?"를 물으면 다운로드를 누릅니다.
 3. 저장하고 10분 뒤 Safari 안의 임시 파일은 자동으로 지워집니다.
@@ -87,7 +92,8 @@ Shortcuts 앱 → + → 이름 "영상 모두 삭제" → Get Contents of Folder
 - **백그라운드 재생**: 2026년 초부터 YouTube가 모바일 브라우저의 백그라운드 재생을 막고 있습니다. 화면 숨김 감지 차단으로 대응하지만, 가장 확실한 방법은 PiP입니다.
 - **영상에 붙여 보내는 광고(SSAP)**: 미리 뺄 수 없어서 '건너뛰기' 버튼으로 대응합니다.
 - **YouTube 화면 구조 변경**: m.youtube.com 구조가 바뀌면 일부 숨김 기능이 동작하지 않을 수 있습니다.
-- **영상 받기**: YouTube 영상은 받지 않습니다 (YouTube 약관, 오프라인 저장은 YouTube Premium). 실시간 방송, DRM(FairPlay·SAMPLE-AES) 보호 영상은 받을 수 없습니다. 소리가 따로 나오는 영상은 영상·소리 두 파일로 저장됩니다. 받는 중 화면을 끄거나 다른 앱으로 가면 iPhone이 멈추게 하므로, 돌아오면 이어서 받습니다. 개인정보 보호 탭에서는 큰 영상이 메모리 부족으로 실패할 수 있습니다.
+- **YouTube 영상 받기**: 개인이 오프라인으로 보기 위한 기능입니다. YouTube 약관은 YouTube가 제공하는 저장 기능(Premium)만 허용하므로, 사용 책임은 본인에게 있습니다. 받은 영상을 다시 올리거나 나누지 마세요. 최고 1080p(H.264), 보호된(DRM) 영상·실시간 방송은 받지 않습니다. YouTube가 플레이어 방식을 바꾸면 동작하지 않을 수 있습니다.
+- **영상 받기**: 실시간 방송, DRM(FairPlay·SAMPLE-AES) 보호 영상은 받을 수 없습니다. 받는 중 화면을 끄거나 다른 앱으로 가면 iPhone이 멈추게 하므로, 돌아오면 이어서 받습니다. 개인정보 보호 탭에서는 큰 영상이 메모리 부족으로 실패할 수 있습니다.
 - **Chrome 대안**: iPhone의 Chrome은 확장 프로그램·유저스크립트를 지원하지 않아 Safari보다 기능이 적습니다. 이 스크립트는 Safari 전용입니다.
 
 ## 개발
@@ -96,7 +102,7 @@ Shortcuts 앱 → + → 이름 "영상 모두 삭제" → Get Contents of Folder
 npm install
 npx playwright install chromium webkit   # webkit = Safari 엔진
 npm run lint
-npm test        # tests/run-all.js — 시험 28개 (가짜 페이지 + 실제 HLS 영상 받기, ffmpeg 필요)
+npm test        # tests/run-all.js — 시험 30개 (가짜 페이지 + 실제 HLS 영상 받기, ffmpeg 필요)
 ```
 
 GitHub에 올리면(push) 자동으로 시험이 돌아갑니다(`.github/workflows/test.yml`).

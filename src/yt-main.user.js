@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Main
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.23.5
+// @version      2026.12.23.6
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.user.js
@@ -29,6 +29,12 @@
     return;
   }
 
+  // 받기 전용 화면 (web-save가 연 것): 시청 기능은 모두 쓰지 않음
+  try {
+    const s = JSON.parse(sessionStorage.getItem('krSave'));
+    if (s && location.pathname === '/watch' && new URLSearchParams(location.search).get('v') === s.vid) return;
+  } catch (e) {}
+
   // ================= 설정 =================
   const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];               // YouTube 자체 속도 값만 사용
   const QHEIGHT = { hd2160: 2160, hd1440: 1440, hd1080: 1080, hd720: 720, large: 480, medium: 360, small: 240, tiny: 144 };   // 높은 화질부터
@@ -46,7 +52,7 @@
   const loadJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
 
   // ================= 설정 (⚙ 버튼으로 켜고 끔, yt-page도 같은 값을 읽음) =================
-  const VERSION = '2026.12.23.5';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
+  const VERSION = '2026.12.23.6';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
   const SET = Object.assign({ prune: true, origAudio: true, sb: true, chanSpeed: true, fresh: true, rest: true, tidy: true, endCards: true,
     shortsNormal: false, swipeBack: true, capLang: '', sbCats: SB_ALL.filter(c => c[2]).map(c => c[0]) }, loadJson('krSet', {}));
   const saveSet = () => localStorage.setItem('krSet', JSON.stringify(SET));
@@ -1259,6 +1265,10 @@
         const b = document.getElementById('kr-speed'); if (b) b.textContent = x + 'x';
       });
     }],
+    ['kr-save', () => '⬇', () => {   // 영상 받기 (web-save가 화질 고르기 창을 엶)
+      if (html.dataset.kwVerSave) document.dispatchEvent(new Event('kr-save'));
+      else toast('영상을 받으려면 web-save 파일(새 버전)을 설치하세요');
+    }],
     ['kr-set', () => (sleepLabel() ? '🌙 ' + sleepLabel() : '⚙'), () => openSettings()]
   ];
   // ----- 설정 화면 (⚙) -----
@@ -1376,7 +1386,7 @@
     paintStat();
     const statTimer = setInterval(() => { if (!wrap.isConnected) clearInterval(statTimer); else paintStat(); }, 1000);
     sheet.appendChild(statBox);
-    sheet.appendChild(updateBox(h, [['yt-main', VERSION], ['yt-page', html.dataset.krVerPage || '']]));
+    sheet.appendChild(updateBox(h, [['yt-main', VERSION], ['yt-page', html.dataset.krVerPage || ''], ['web-save', html.dataset.kwVerSave || '']]));
     const close = h('button', 'width:100%;margin-top:10px;padding:11px;border:none;border-radius:10px;background:#3a3a3c;color:#fff;font:600 15px -apple-system,sans-serif', '닫기');
     close.addEventListener('click', () => wrap.remove());
     wrap.addEventListener('click', e => { if (e.target === wrap) wrap.remove(); });

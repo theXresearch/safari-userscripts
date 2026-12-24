@@ -1,13 +1,12 @@
 // ==UserScript==
 // @name         Web Save
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.23.5
+// @version      2026.12.23.6
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.user.js
-// @description  일반 사이트 영상 내려받기 (데이터 없이 나중에 보기): ⬇ 한 번 → 기본 화질(1080p)로 받아 영상 제목 그대로 Downloads 폴더(파일 앱)에 저장, 저장 후 임시 파일 자동 삭제 / 🎵 소리만 받기, 다른 화질 선택, M3U8(HLS)·MPD(DASH)·MP4, 자막 함께 저장, 암호화(AES-128) 해독, 영상·소리를 MP4 한 개로 합치고 저장 전 검사, 주소 만료 자동 복구, 이어받기, 차례 받기, 공간 확인, 임시 파일·받은 영상 모두 지우기, 받은 기록
+// @description  일반 사이트·YouTube 영상 내려받기 (데이터 없이 나중에 보기): ⬇ 한 번 → 기본 화질(1080p)로 받아 영상 제목 그대로 Downloads 폴더(파일 앱)에 저장, 저장 후 임시 파일 자동 삭제 / 🎵 소리만 받기, 다른 화질 선택, M3U8(HLS)·MPD(DASH)·MP4, 자막 함께 저장, 암호화(AES-128) 해독, 영상·소리를 MP4 한 개로 합치고 저장 전 검사, 주소 만료 자동 복구, 이어받기, 차례 받기, 공간 확인, 임시 파일·받은 영상 모두 지우기, 받은 기록
 // @match        *://*/*
-// @exclude      *://*.youtube.com/*
 // @run-at       document-end
 // @noframes
 // @grant        GM.xmlHttpRequest
@@ -19,12 +18,15 @@
 (function () {
   'use strict';
   if (window.top !== window.self) return;
+  // YouTube: ⬇는 yt-main 버튼 줄에 있고, 받기는 '받기 전용 화면'에서 yt-page가 조각을 넘겨줌 (아래 6-5)
+  const YT = /(^|\.)youtube\.com$/.test(location.hostname);
+  if (YT && !/^(m|www)\.youtube\.com$/.test(location.hostname)) return;
 
   // 영상 주소는 web-page가 찾아 <html data-kw-media>에 적어 둠 (iframe 안 플레이어는 postMessage로 전달)
   // 받은 조각은 이 사이트의 저장 공간(IndexedDB)에 차곡차곡 쌓음 → 메모리를 적게 쓰고, 중간에 끊겨도 이어받기
   // 다 받으면 조각을 한 파일로 묶어 '파일에 저장'(파일 앱 → 다운로드) 또는 '공유'(사진 앱에 저장 등)
   const ROOT = document.documentElement;
-  const VERSION = '2026.12.23.5';
+  const VERSION = '2026.12.23.6';
   ROOT.dataset.kwVerSave = VERSION;   // web-main ⚙ '업데이트 확인'용
   const MAX_PARALLEL = 8, MIN_PARALLEL = 2;   // 동시에 받는 조각 수 (서버가 버거워하면 줄이고, 잘 되면 다시 늘림)
   const CHUNK = 4 << 20;                 // 일반 영상 파일은 4MB씩
@@ -36,6 +38,7 @@
   // ================= 1. 저장 공간 (IndexedDB) =================
   // jobs: 받기 작업 정보 / parts: [작업ID, 순번] → 받은 조각 그대로(Blob). 순번 -1, -2 … = 영상 머리(init)
   //                          [작업ID + ':o', 순번] → 합쳐서 만든 완성 MP4
+  //                          [작업ID + ':y', [종류, 형식, 시작ms, 끝ms]] → YouTube 조각 (yt-page가 넣음)
   let noBlob = false;
   const DB = (() => {
     let opening = null;
@@ -53,6 +56,7 @@
       t.onerror = t.onabort = () => rej(t.error || new Error('저장 실패'));
     }));
     const span = id => IDBKeyRange.bound([id, -Infinity], [id, Infinity]);
+    const spanY = (id, f = []) => IDBKeyRange.bound([id + ':y', f], [id + ':y', f.concat([[]])]);
     return {
       putJob: j => tx('jobs', 'readwrite', s => s.put(j)),
       jobs: () => tx('jobs', 'readonly', s => s.getAll()),
@@ -72,7 +76,12 @@
       },
       part: (id, i) => tx('parts', 'readonly', s => s.get([id, i])),
       keys: id => tx('parts', 'readonly', s => s.getAllKeys(span(id))).then(ks => ks.map(k => k[1])),
-      delParts: id => tx('parts', 'readwrite', s => s.delete(span(id)))
+      // YouTube 조각 (한 형식만, 시작 시각 순): [[시작ms, 끝ms, 조각]]
+      ytParts: async (id, kind, key) => {
+        const r = spanY(id, [kind, key]), v = await tx('parts', 'readonly', s => s.getAll(r)), k = await tx('parts', 'readonly', s => s.getAllKeys(r));
+        return k.map((x, i) => [x[1][2], x[1][3], v[i]]);
+      },
+      delParts: id => tx('parts', 'readwrite', s => { s.delete(spanY(id)); return s.delete(span(id)); })
     };
   })();
 
@@ -465,7 +474,7 @@
   const toMp4 = async (j, onProgress) => {
     const M = conv(), outId = j.id + ':o';
     await DB.delParts(outId);
-    const byKey = new Map((await DB.parts(j.id, true)).map(([k, b]) => [k, b]));
+    const byKey = j.kind === 'yt' ? await ytMap(j) : new Map((await DB.parts(j.id, true)).map(([k, b]) => [k, b]));
     // 묶음 나누기: 트랙(0 = 영상, 1 = 따로 온 소리) · 끊김 번호 · 머리가 같은 조각끼리
     const lists = [[], []];
     j.segs.forEach((s, i) => {
@@ -777,7 +786,7 @@
       }
     }
     // 소리가 따로인 영상은 그대로 이어 붙일 수 없음
-    if (j.segs.some(s => s.t) || j.maps.length > 1) throw new Error('MP4로 합치지 못함: ' + why);
+    if (j.kind === 'yt' || j.segs.some(s => s.t) || j.maps.length > 1) throw new Error('MP4로 합치지 못함: ' + why);
     j.warn = `MP4로 바꾸지 못해 받은 그대로 저장 (${why}) — VLC·nPlayer 같은 앱으로 보세요`;
     j.state = 'done';
   };
@@ -842,9 +851,10 @@
 
   // ================= 6-3. 시작·차례·끝 =================
   // 한 번에 하나씩 받음 (메모리·데이터를 나눠 쓰지 않게). 나머지는 '차례 기다림'
-  const progress = j => (j.phase ? j.phase : j.kind === 'hls' ? j.done / j.total : j.total ? j.bytes / j.total : 0);
+  const progress = j => (j.phase ? j.phase : j.kind === 'yt' ? j.prog || 0 : j.kind === 'hls' ? j.done / j.total : j.total ? j.bytes / j.total : 0);
   const start = async j => {
     if (running.has(j.id) || j.removed) return;
+    if (j.kind === 'yt' && (!ytSave || ytSave.id !== j.id)) return ytOpen(j);   // 받기 전용 화면을 엶
     if (running.size) { j.state = 'queue'; await save(j); refresh(); return; }
     j.state = 'run'; j.err = ''; j.needUrl = false; waitUrl.delete(j.id);
     running.set(j.id, { j, t0: Date.now(), b0: j.bytes });
@@ -852,7 +862,7 @@
     try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
     await save(j);
     try {
-      if (j.kind === 'hls') await runHls(j); else await runFile(j);
+      if (j.kind === 'yt') await runYt(j); else if (j.kind === 'hls') await runHls(j); else await runFile(j);
     } catch (e) {
       if (j.state === 'run') {
         j.state = 'error'; j.err = e.message || String(e);
@@ -868,7 +878,7 @@
     await save(j);
     if (j.state === 'done') {
       // 받기 시작할 때 페이지 제목이 아직 준비되지 않았던 경우: 같은 페이지면 지금 제목으로 다시 이름 붙임
-      if (j.page === location.href && !j.audioOnly && /무료\s*다시보기|영화,\s*드라마/.test(j.name)) { j.name = videoTitle(); await save(j); }
+      if (j.kind !== 'yt' && j.page === location.href && !j.audioOnly && /무료\s*다시보기|영화,\s*드라마/.test(j.name)) { j.name = videoTitle(); await save(j); }
       addHistory(j); toast(`받기 완료: ${fileName(j)}`); afterDone();
     }
     noteSite();
@@ -877,7 +887,7 @@
   };
   const startNext = async () => {
     if (running.size) return;
-    const q = (await DB.jobs().catch(() => [])).filter(j => j.state === 'queue').sort((a, b) => a.created - b.created)[0];
+    const q = (await DB.jobs().catch(() => [])).filter(j => j.state === 'queue' && (j.kind !== 'yt' || (ytSave && ytSave.id === j.id))).sort((a, b) => a.created - b.created)[0];
     if (q) start(q);
   };
   // 주소를 기다리는 작업: 이 페이지에 새 재생 목록이 나타나면 다시 시작 (runHls가 새 주소로 바꿔 이어받음)
@@ -916,7 +926,9 @@
   };
   // 사진 앱 저장: 웹페이지는 사진 앱에 직접 넣을 수 없어 iPhone 공유 화면의 '비디오 저장'을 씀 (손가락 탭이 있어야 열림)
   //  → 다 받으면 화면 아래에 '📷 사진 앱에 저장' 한 줄. 누르고 '비디오 저장'을 고르면 끝, 임시 파일은 바로 지움
-  const doneBar = pend => {
+  const hushed = new Set();                               // ✕로 닫은 것은 이 화면에서 다시 띄우지 않음
+  const doneBar = all => {
+    const pend = all.filter(j => !hushed.has(j.id));
     let bar = document.getElementById('kw-savedone');
     const j = pend[0];
     if (!j || !document.body) { if (bar) bar.remove(); return; }
@@ -935,9 +947,9 @@
     }, '#0a84ff');
     go.style.cssText += 'width:100%;margin-top:8px;padding:11px;font-size:15px;';
     prepare(j).catch(() => {});                            // 미리 준비 → 누르는 즉시 공유 화면 (기다리다 iPhone이 막는 일 방지)
-    if (j.fmt === 'ts' || j.fmt === 'webm') { go.textContent = '📁 파일 앱에 저장'; go.dataset.files = '1'; }   // 사진 앱이 받지 않는 형식
+    if (j.fmt === 'ts' || j.fmt === 'webm' || j.audioOnly) { go.textContent = '📁 파일 앱에 저장'; go.dataset.files = '1'; }   // 사진 앱이 받지 않는 형식
     bar.append(mk('div', 'display:flex;gap:8px;align-items:center', mk('div', 'flex:1;word-break:break-all', `✓ 다 받았습니다${pend.length > 1 ? ` (${pend.length}개)` : ''}: ${fileName(j)}`),
-      btn('✕', () => bar.remove())), go, j.warn ? mk('div', 'color:#ffd60a;font-size:12px;margin-top:6px', '⚠ ' + j.warn) : mk('div', 'color:#999;font-size:12px;margin-top:6px', (j.cutSec ? `중간 광고 ${j.cutSec}초를 뺐습니다. ` : '') + (j.subsIn ? `💬 자막(${j.subsIn.join(', ')})은 파일 앱·VLC·nPlayer에서 켤 수 있습니다. ` : '') + '다음 화면에서 "비디오 저장"을 누르면 사진 앱에서 바로 볼 수 있습니다'));
+      btn('✕', () => { hushed.add(j.id); bar.remove(); })), go, j.warn ? mk('div', 'color:#ffd60a;font-size:12px;margin-top:6px', '⚠ ' + j.warn) : mk('div', 'color:#999;font-size:12px;margin-top:6px', (j.cutSec ? `중간 광고 ${j.cutSec}초를 뺐습니다. ` : '') + (j.subsIn ? `💬 자막(${j.subsIn.join(', ')})은 파일 앱·VLC·nPlayer에서 켤 수 있습니다. ` : '') + (j.audioOnly ? '파일 앱의 Downloads 폴더에 저장됩니다' : '다음 화면에서 "비디오 저장"을 누르면 사진 앱에서 바로 볼 수 있습니다')));
     document.body.appendChild(bar);
   };
   // iPhone은 공유 화면에서 무엇을 골랐는지 알려 주지 않음 → 저장됐는지 확인받은 뒤에만 임시 파일을 지움
@@ -1010,6 +1022,7 @@
   // 작업 만들기 (c = 찾은 영상, v = 고른 화질)
   // 지금 보는 영상이 아닌 것(같은 페이지에서 함께 잡힌 다른 영상)은 제목 뒤에 길이를 붙여 구분
   const newJob = async (c, v) => {
+    if (c.t === 'yt') return ytJob(c, v);
     const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     const base = { id, src: c.u, page: location.href, created: Date.now(), done: 0, bytes: 0, state: 'pause', net: 'page', name: videoTitle(), h: v ? v.h : 0 };
     if (c.t === 'file') return Object.assign(base, { kind: 'file', url: c.u });
@@ -1037,12 +1050,13 @@
     return job;
   };
   // 기본 화질 고르기: 설정한 화질 이하에서 가장 좋은 것 (없으면 가장 낮은 것), 0 = 가장 좋은 화질
-  const pickVariant = vs => {
-    if (!SS.quality) return vs[0];
-    const under = vs.filter(v => v.h && v.h <= SS.quality);
+  const pickBy = (vs, q) => {
+    if (!q) return vs[0];
+    const under = vs.filter(v => v.h && v.h <= q);
     return under[0] || vs.filter(v => v.h).slice(-1)[0] || vs[0];
   };
-  const estimate = (p, v) => { const d = (p && !p.master && p.dur) || mainDuration(); return v && v.bw && d ? v.bw * d / 8 : 0; };
+  const pickVariant = vs => pickBy(vs, SS.quality);
+  const estimate = (p, v) => { const d = (p && (!p.master || p.yt) && p.dur) || mainDuration(); return v && v.bw && d ? v.bw * d / 8 : 0; };
   const roomFor = async bytes => {
     if (!bytes) return true;
     try { const e = await navigator.storage.estimate(); const free = (e.quota || 0) - (e.usage || 0); if (free && free < bytes * 1.1) { toast(`저장 공간 부족: 필요 약 ${MB(bytes)}, 남은 공간 ${MB(free)}`); return false; } } catch (e) {}
@@ -1055,6 +1069,7 @@
     const old = (await DB.jobs().catch(() => [])).find(j => j.src === src);
     if (old) return toast(old.state === 'done' ? '이미 받은 소리입니다' : '이미 받는 중입니다');
     let target = c;
+    if (c.t === 'yt') { const j = Object.assign(ytJob(c, null), { src, audioOnly: true }); start(j); return; }
     if (p && p.master) {
       const withAudio = p.variants.find(v => v.audioUrl);
       target = withAudio ? { u: withAudio.audioUrl, t: 'hls', main: c.main } : { u: p.variants[p.variants.length - 1].u, t: 'hls', main: c.main };
@@ -1068,17 +1083,148 @@
   };
   // 받기 시작 (같은 영상을 다른 화질로 받던 중이면 그것은 취소하고 새로 시작)
   const begin = async (c, p, v) => {
-    if (!(await roomFor(estimate(p, v) * (c.t === 'hls' ? 2 : 1)))) return;   // 조각 + 합친 파일이 잠깐 함께 있음
+    if (!(await roomFor(estimate(p, v) * (c.t === 'file' ? 1 : 2)))) return;   // 조각 + 합친 파일이 잠깐 함께 있음
     const old = (await DB.jobs().catch(() => [])).filter(j => j.src === c.u && !j.audioOnly);
     for (const o of old) {
-      if (o.state === 'done') { if ((o.h || 0) === (v ? v.h : 0)) return toast('이미 받은 영상입니다'); continue; }
+      if (o.state === 'done') { if ((o.h || 0) === (v ? v.h : 0)) { hushed.delete(o.id); afterDone(); return toast('이미 받은 영상입니다'); } continue; }
       if ((o.h || 0) === (v ? v.h : 0)) return toast('이미 받는 중입니다');
       await remove((running.get(o.id) || {}).j || o);
     }
     const j = await newJob(c, v);
-    j.subs = subsFor(c, p);
+    if (c.t !== 'yt') j.subs = subsFor(c, p);
     start(j);
     toast(`${v && v.h ? v.h + 'p로 ' : ''}받기 시작 — 다 받으면 ${SS.saveTo === 'files' ? 'Downloads 폴더에 자동 저장' : '사진 앱에 저장할 수 있습니다'}`);
+  };
+
+  // ================= 6-5. YouTube 받기 =================
+  // 순서: yt-main ⬇ → 화질 고르기 → 이 탭이 '받기 전용 화면'으로 바뀜 (같은 영상을 새로 엶, 표시는 sessionStorage krSave)
+  //       → yt-page가 플레이어의 조각을 저장 공간에 넣음 → 빈 곳 없이 다 모이면 여기서 MP4 한 개로 합치고 검사 → 사진 앱에 저장
+  // 받는 동안 다른 기능은 모두 꺼져 있고, 평소 시청 화면에는 아무 영향이 없음
+  const ytSave = YT ? (() => {
+    try { const s = JSON.parse(sessionStorage.getItem('krSave')); return s && location.pathname === '/watch' && new URLSearchParams(location.search).get('v') === s.vid ? s : null; } catch (e) { return null; }
+  })() : null;
+  const ytCap = () => { try { return JSON.parse(ROOT.dataset.krCap) || {}; } catch (e) { return {}; } };
+  const ytCmd = c => { ROOT.dataset.krCapCmd = c; document.dispatchEvent(new Event('kr-cap-cmd')); };
+  const ytJob = (c, v) => ({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), src: c.u, page: location.href, created: Date.now(), done: 0, bytes: 0,
+    state: 'pause', kind: 'yt', ver: 2, vid: c.vid, name: cleanName(c.name) || c.vid, h: v ? v.h : 0, vh: v ? v.h : 0, bw: v ? v.bw : 0, dur: c.dur, segs: [], maps: [], total: 0 });
+  const ytOpen = async j => {
+    if (!ROOT.dataset.krPage && !ytSave) throw new Error('YT Page 스크립트가 동작하지 않음 → 설치·켜짐 확인');
+    j.state = 'run'; j.err = '';
+    await save(j);
+    const h = j.audioOnly ? 144 : j.h || 1080;
+    sessionStorage.setItem('krSave', JSON.stringify({ id: j.id, vid: j.vid, q: h, audio: !!j.audioOnly, bytes: j.bytes || 0, back: ytSave ? ytSave.back : location.href }));
+    // 처음부터 그 화질로 시작하게 (평소 화질은 돌아갔을 때 yt-main이 다시 맞춤)
+    try { localStorage.setItem('yt-player-quality', JSON.stringify({ data: JSON.stringify({ quality: h, previousQuality: h }), expiration: Date.now() + 864e5, creation: Date.now() })); } catch (e) {}
+    location.assign(`${location.origin}/watch?v=${j.vid}&t=0`);   // t=0: 보던 자리가 아니라 처음부터
+  };
+  const ytLeave = () => { const back = ytSave.back; sessionStorage.removeItem('krSave'); location.replace(back); };
+  const runYt = async j => {
+    const t0 = Date.now();
+    j.kind = 'yt'; delete j.phase;
+    let c;
+    for (;;) {
+      if (j.state !== 'run') { ytCmd('stop'); return; }
+      c = ytCap();
+      if (c.id !== j.id) { if (Date.now() - t0 > 8000) throw new Error('YT Page 스크립트가 없거나 예전 버전 → 두 파일(yt-page, web-save)을 모두 새 버전으로'); }
+      else {
+        j.bytes = c.bytes || j.bytes; j.prog = c.p;
+        if (c.st === 'err') throw new Error(c.msg);
+        if (c.st === 'url') return ytByUrl(j, c);
+        if (c.st === 'done') break;
+      }
+      await sleep(400);
+    }
+    j.dur = c.dur; j.h = c.q || j.h; j.keys = [c.v, c.a].filter(Boolean);
+    await finishHls(j);
+  };
+  // 받은 조각 → 합치기에 넘길 목록 (영상 먼저, 소리는 따로 온 소리로). 겹치는 조각은 하나만
+  const ytMap = async j => {
+    const by = new Map();
+    j.segs = []; j.maps = [];
+    for (const [t, kind] of (j.audioOnly ? ['a'] : ['v', 'a']).entries()) {
+      const ps = await DB.ytParts(j.id, kind, j.keys[t]);
+      let end = -1;
+      for (const [a, b, blob] of ps) {
+        if (a < 0) { by.set(-1 - t, blob); continue; }
+        if (a < end - 50) continue;
+        end = b;
+        by.set(j.segs.length, blob);
+        j.segs.push({ t, m: t, d: (b - a) / 1000 });
+      }
+      if (!by.has(-1 - t) || end < 0) throw new Error('받은 조각을 찾을 수 없음');
+      j.maps.push({ u: '' });
+    }
+    return by;
+  };
+  // 주소로 재생하는 기기: 그 주소를 일반 영상과 같은 방법으로 받음
+  const ytByUrl = async (j, c) => {
+    if (!/m3u8|\/hls_/i.test(c.u)) { Object.assign(j, { kind: 'file', url: c.u, bytes: 0, done: 0 }); return runFile(j); }
+    const p = await readList(c.u), v = p.master ? (j.audioOnly && p.variants.find(x => x.audioUrl)) || pickBy(p.variants, j.h || 1080) : null;
+    const n = await newJob(v && j.audioOnly && v.audioUrl ? { u: v.audioUrl, t: 'hls' } : { u: c.u, t: 'hls' }, v && !(j.audioOnly && v.audioUrl) ? v : undefined);
+    Object.assign(j, { kind: 'hls', ver: 2, url: n.url, segs: n.segs, maps: n.maps, dur: n.dur, vh: n.vh, h: n.vh || j.h, bw: n.bw, total: n.total, done: 0, bytes: 0 });
+    await save(j);
+    return runHls(j);
+  };
+  // ⬇ (yt-main): 지금 보는 영상의 화질 고르기. 받다 만 것이 있으면 이어받기
+  const ytPick = async () => {
+    ROOT.dataset.krInfo = ''; ROOT.dataset.krCmd = 'info'; document.dispatchEvent(new Event('kr-cmd'));
+    let i = {}; try { i = JSON.parse(ROOT.dataset.krInfo) || {}; } catch (e) {}
+    const vid = (location.pathname.match(/^\/shorts\/([\w-]{11})/) || [])[1] || new URLSearchParams(location.search).get('v');
+    if (!vid) return toast('영상을 연 뒤 누르세요');
+    if (!ROOT.dataset.krPage) return toast('YT Page 스크립트가 동작하지 않음 → 설치·켜짐 확인');
+    if (i.vid && i.vid !== vid) return toast('영상이 바뀌는 중 → 잠시 뒤 다시 누르세요');
+    if (i.live) return toast('실시간 방송은 받을 수 없음 (끝난 뒤 가능)');
+    if (!hasConv()) return toast('변환기를 불러오지 못함 → 페이지를 새로고침');
+    const name = i.title || document.title.replace(/\s*-\s*YouTube\s*$/, ''), dur = i.dur || 0, by = i.by || {};
+    let hs = Object.keys(by).map(Number).filter(h => h >= 144 && h <= 1080).sort((a, b) => b - a);
+    if (!hs.length) hs = [1080, 720, 480, 360];
+    const c = { t: 'yt', u: 'yt:' + vid, vid, name, dur }, bw = n => (n && dur ? (n + (i.snd || 0)) * 8 / dur : 0);
+    const p = { yt: true, master: true, dur, variants: hs.filter(h => h >= 360 || hs.length < 3).map(h => ({ u: '', h, bw: bw(by[h]) })) };
+    const old = (await DB.jobs().catch(() => [])).filter(j => j.kind === 'yt' && j.vid === vid && j.state !== 'done').pop();
+    qualitySheet(c, p, false);
+    if (old) {
+      const b = btn(`▶ 받던 것 이어받기 · ${old.audioOnly ? '소리만' : (old.h || 1080) + 'p'} · ${Math.floor(progress(old) * 100)}%`, () => { document.getElementById('kw-savepick').remove(); start(old); }, '#30d158');
+      b.style.cssText += 'width:100%;padding:13px;font-size:16px;text-align:left;margin-top:10px;';
+      const sheet = document.querySelector('#kw-savepick > div'); sheet.insertBefore(b, sheet.lastChild);
+    }
+  };
+  if (YT) document.addEventListener('kr-save', () => ytPick().catch(e => toast('받을 수 없음: ' + e.message)));
+  // 받기 전용 화면: 진행 상황만 크게. 영상은 위쪽에서 소리 없이 빠르게 넘어감
+  const ytScreen = () => {
+    const $ = (css, ...k) => mk('div', css, ...k);
+    const name = $('font:700 17px/1.4 -apple-system,sans-serif;word-break:break-all'), info = $('margin-top:10px;font:600 15px/1.5 -apple-system,sans-serif'),
+      fill = $('height:100%;width:0;background:#0a84ff;transition:width .4s'), bar = $('height:8px;border-radius:4px;background:#444;margin-top:12px;overflow:hidden', fill),
+      note = $('color:#aaa;font-size:13px;line-height:1.5;margin-top:10px'), acts = $('display:flex;flex-direction:column;gap:8px;margin-top:16px');
+    const box = $('position:fixed;left:0;right:0;top:38vh;bottom:0;z-index:2147483646;overflow:auto;background:#1c1c1e;color:#fff;border-radius:16px 16px 0 0;padding:18px 16px calc(150px + env(safe-area-inset-bottom));font:14px -apple-system,sans-serif;text-align:left',
+      $('color:#30d158;font:700 13px -apple-system,sans-serif;margin-bottom:6px', '⬇ YouTube 영상 받기'), name, info, bar, note, acts);
+    box.id = 'kw-yt';
+    let shape = '', t0 = 0, p0 = 0;
+    const big = (t, fn, bg) => { const b = btn(t, fn, bg); b.style.cssText += 'width:100%;padding:13px;font-size:16px;'; return b; };
+    const paint = async () => {
+      if (!document.body) return;
+      if (!box.isConnected) document.body.append(box);
+      const j = (running.get(ytSave.id) || {}).j || (await DB.jobs().catch(() => [])).find(x => x.id === ytSave.id), c = ytCap();
+      const st = !j ? 'gone' : j.state === 'run' ? (j.phase ? 'merge' : c.tap ? 'tap' : 'run') : j.state;
+      const pr = !j || j.state === 'done' ? 1 : progress(j);
+      if (j) name.textContent = j.name;
+      if (st === 'run' && pr > 0 && (!t0 || pr < p0)) { t0 = Date.now(); p0 = pr; }
+      const spent = (Date.now() - t0) / 1000, left = t0 && spent > 4 && pr > p0 ? (1 - pr) * spent / (pr - p0) : 0, q = j && (j.audioOnly ? '소리만' : (j.h || 1080) + 'p');
+      info.textContent = { gone: '저장을 마쳤습니다', done: j && `✓ 다 받았습니다 · ${q} · ${MB(j.bytes)} · ${fmtT(j.dur)}`, error: j && '⚠ ' + j.err, pause: '멈춤', queue: '준비 중…',
+        merge: j && `MP4 한 개로 합치고 검사하는 중 ${Math.floor(pr * 100)}%`, tap: 'iPhone이 자동 시작을 막았습니다 → 아래 버튼을 누르세요',
+        run: j && (c.ad ? '광고가 끝나기를 기다리는 중…' : pr ? `${q} · ${Math.floor(pr * 100)}% · ${MB(j.bytes)}${left ? ` · 남은 시간 약 ${fmtT(left)}` : ''}` : 'YouTube를 여는 중…') }[st] || '';
+      fill.style.width = pr * 100 + '%'; fill.style.background = /done|gone/.test(st) ? '#30d158' : st === 'error' ? '#ff9f0a' : '#0a84ff';
+      note.textContent = { run: '이 화면을 켜 두세요 (화면은 자동으로 꺼지지 않습니다). 위의 영상이 빠르게 넘어가는 것은 정상입니다. 중간에 닫혀도 이어받습니다.', merge: '거의 다 됐습니다. 화면을 켜 두세요.',
+        done: '아래 버튼으로 저장하면 인터넷 없이 볼 수 있습니다.', error: '받아 둔 만큼은 남아 있어, 다시 시도하면 이어받습니다.' }[st] || '';
+      if (shape === st) return;
+      shape = st;
+      acts.replaceChildren(...[
+        st === 'tap' ? big('▶ 받기 시작', () => ytCmd('play'), '#0a84ff') : null,
+        st === 'error' || st === 'pause' ? big('다시 시도 (이어받기)', async () => { await ytOpen(j); }, '#0a84ff') : null,
+        st === 'run' || st === 'tap' || st === 'error' || st === 'pause' ? big('취소하고 지우기', async () => { ytCmd('stop'); await remove(j); ytLeave(); }, '#5a1f1f') : null,
+        big('◀ YouTube로 돌아가기', async () => { if (j && j.state === 'run') { j.state = 'pause'; ytCmd('stop'); await save(j); } ytLeave(); })].filter(Boolean));
+    };
+    const loop = () => paint().catch(() => {}).then(() => setTimeout(loop, 400));
+    loop();
   };
 
   // ================= 7. 이 페이지의 영상 찾기 =================
@@ -1108,6 +1254,7 @@
   const parsed = new Map();            // 재생 목록 주소 → 읽은 결과 (Promise)
   const candidates = () => {
     const all = new Map();
+    if (YT) return [];
     const add = (u, t, at, v) => {
       if (!u || t === 'sub' || !/^https?:/.test(u)) return;
       if (all.has(u)) { if (v) all.get(u).v = 1; } else all.set(u, { u, t, at: at || 0, v: v ? 1 : 0 });
@@ -1217,7 +1364,7 @@
         list.appendChild(go(`${v === def ? '★ ' : ''}${v.h ? v.h + 'p' : '화질 ' + MB(v.bw / 8) + '/초'}${est ? '  ·  약 ' + MB(est) : ''}`, () => begin(c, p, v), v === def));
       });
     } else list.appendChild(go(`영상 받기${p && p.dur ? '  ·  ' + fmtT(p.dur) : ''}`, () => begin(c, p, null), true));
-    const subs = subsFor(c, p);
+    const subs = c.t === 'yt' ? [] : subsFor(c, p);
     if (subs.length) list.appendChild(mk('div', 'color:#aaa;font-size:13px', `💬 자막도 영상 안에 함께 저장: ${[...new Set(subs.map(subName))].join(', ')}`));
     if (c.t !== 'file') list.appendChild(go('🎵 소리만 받기', () => beginAudio(c, p)));
     if (more) list.appendChild(go('↔ 이 영상이 아니면: 다른 영상 고르기', () => { showMore.others = true; openPanel(); }));
@@ -1225,7 +1372,7 @@
     const sheet = mk('div', 'position:absolute;left:0;right:0;bottom:0;background:#1c1c1e;color:#fff;border-radius:16px 16px 0 0;' +
       'padding:16px 16px calc(18px + env(safe-area-inset-bottom));font:14px -apple-system,sans-serif',
       mk('div', 'display:flex;align-items:center', mk('div', 'flex:1;font:700 17px -apple-system,sans-serif', '어떤 화질로 받을까요?'), btn('닫기', () => wrap.remove())),
-      mk('div', 'color:#ccc;font-size:13px;margin-top:4px;word-break:break-all', videoTitle() + (len ? `  ·  길이 ${fmtT(len)}` : '')), list);
+      mk('div', 'color:#ccc;font-size:13px;margin-top:4px;word-break:break-all', (c.name || videoTitle()) + (len ? `  ·  길이 ${fmtT(len)}` : '')), list);
     const wrap = mk('div', 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.5)', sheet);
     wrap.id = 'kw-savepick';
     wrap.addEventListener('click', e => { if (e.target === wrap) wrap.remove(); });
@@ -1478,7 +1625,7 @@
   // ⬇ 버튼: 영상이 있는 페이지에만. web-main이 영상 아래 버튼 줄로 옮김 (없으면 오른쪽 아래)
   // 한 번 누름 = 기본 화질로 바로 받기 · 받는 중에 누름(또는 길게 누름) = 받기 화면
   const updateButton = () => {
-    if (!document.body) return;
+    if (!document.body || YT) return;
     let b = document.getElementById('kw-save');
     const busy = [...running.values()].map(r => r.j);
     const show = busy.length || document.querySelector('video') || candidates().length;
@@ -1504,15 +1651,16 @@
     updateButton();
     if (panel && panel.isConnected) render();
     if (++tick % 10 === 0) afterDone();
-    if (tick % 3 === 0) wakeExpired();
+    if (tick % 3 === 0 && !YT) wakeExpired();
     const st = JSON.stringify({ found: candidates().length, active: running.size, mux: hasConv() });
     if (ROOT.dataset.kwSave !== st) ROOT.dataset.kwSave = st;
   }, 1000);
 
+  if (ytSave) ytScreen();
   // 페이지를 열면: 설정 읽기 → 정리 → 받던 작업(멈추지 않고 끊긴 것) 이어받기 → 저장 안 한 완료 영상 저장
   ready.then(tidyUp).then(() => DB.jobs()).then(js => {
     const run = js.filter(j => j.state === 'run');
-    run.forEach(j => { j.state = 'queue'; });
+    run.forEach(j => { j.state = j.kind === 'yt' && !(ytSave && ytSave.id === j.id) ? 'pause' : 'queue'; });
     return Promise.all(run.map(save));
   }).then(startNext).then(afterDone).catch(() => {});
 })();
