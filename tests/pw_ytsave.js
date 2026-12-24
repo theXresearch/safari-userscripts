@@ -2,7 +2,7 @@
 const pw = require('playwright'), fs = require('fs'), path = require('path'), { execFileSync, spawnSync } = require('child_process');
 const S = n => fs.readFileSync(path.join(__dirname, '../src/', n), 'utf8'), LIB = fs.readFileSync(path.join(__dirname, '../lib/mediabunny-1.66.8-kw.min.js'), 'utf8');
 const FX = path.join(__dirname, 'fixtures/yt'), OUT = path.join(__dirname, 'fixtures/out'); fs.mkdirSync(OUT, { recursive: true });
-if (!fs.existsSync(path.join(FX, 'sorig.mp4'))) execFileSync('sh', [path.join(__dirname, 'make-yt.sh'), FX]);
+if (!fs.existsSync(path.join(FX, 'art.jpg'))) execFileSync('sh', [path.join(__dirname, 'make-yt.sh'), FX]);
 const HARD = path.join(__dirname, 'fixtures/hard'); if (!fs.existsSync(path.join(HARD, 'subs/plain.mp4'))) execFileSync('sh', [path.join(__dirname, 'make-hard.sh'), HARD]);
 const run = (c, a) => spawnSync(c, a, { encoding: 'utf8' });
 const hash = (f, s) => (/MD5=(\w+)/.exec(run('ffmpeg', ['-v', 'error', '-i', f, '-map', `0:${s}`, '-c', 'copy', '-f', 'md5', '-']).stdout) || [])[1];
@@ -19,17 +19,22 @@ const probe = (f, v, a) => {
     const u = new URL(r.request().url());
     if (u.pathname.startsWith('/fx/')) return r.fulfill({ contentType: 'application/octet-stream', body: fs.readFileSync(path.join(FX, u.pathname.slice(4))) });
     if (u.pathname.startsWith('/hls/')) return r.fulfill({ contentType: /m3u8$/.test(u.pathname) ? 'application/vnd.apple.mpegurl' : 'application/octet-stream', body: fs.readFileSync(path.join(HARD, u.pathname.slice(5))) });
-    if (/^\/(watch|shorts)/.test(u.pathname)) return r.fulfill({ contentType: 'text/html;charset=utf-8', body: `<title>${O.title} - YouTube</title><meta property="og:title" content="앞에 본 다른 영상"><body><script>${MOCK}\n__mock(${JSON.stringify(O)})</script></body>` });
+    if (/^\/(watch|shorts)/.test(u.pathname)) return r.fulfill({ contentType: 'text/html;charset=utf-8', body: `<title>${O.title} - YouTube</title><meta property="og:title" content="앞에 본 다른 영상"><body><script>var ytInitialData = ${JSON.stringify(O.data || {})};</script><script>${MOCK}\n__mock(${JSON.stringify(O)})</script></body>` });
+    const img = f => r.fulfill({ contentType: 'image/jpeg', headers: { 'access-control-allow-origin': '*' }, body: fs.readFileSync(path.join(FX, f)) });
+    if (u.hostname === 'i.ytimg.com' && /maxres/.test(u.pathname) && !O.nomax) return img('max.jpg');
+    if (u.hostname === 'i.ytimg.com' && /sddefault/.test(u.pathname)) return img('sd.jpg');
+    if (u.hostname === 'lh3.test' && /=w600-h600/.test(u.pathname)) return img('art.jpg');
     if (u.pathname === '/') return r.fulfill({ contentType: 'text/html', body: '<body>home</body>' });
     r.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' }, body: '' });
   });
-  await p.addInitScript(() => { window.GM = { getValue: async (k, d) => { const v = localStorage.getItem('gm_' + k); return v === null ? (k === 'saveSet' ? '{"saveTo":"files","autoClean":false}' : d) : v; }, setValue: (k, v) => localStorage.setItem('gm_' + k, v) }; });
+  const gm = {}; await p.exposeFunction('__gmGet', k => gm[k] || ''); await p.exposeFunction('__gmSet', (k, v) => { gm[k] = v; });   // 모든 사이트가 함께 쓰는 저장소
+  await p.addInitScript(() => { window.GM = { getValue: async (k, d) => { if (k === 'ytAsk') return (await window.__gmGet(k)) || d; const v = localStorage.getItem('gm_' + k); return v === null ? (k === 'saveSet' ? '{"saveTo":"files","autoClean":false}' : d) : v; }, setValue: (k, v) => (k === 'ytAsk' ? window.__gmSet(k, v) : localStorage.setItem('gm_' + k, v)) }; });
   await p.addInitScript(S('yt-page.user.js')); await p.addInitScript(S('yt-main.user.js'));
   await p.addInitScript(`document.addEventListener('DOMContentLoaded', () => { ${LIB}\n${S('web-save.user.js')} })`);
   const jobs = () => p.evaluate(() => new Promise(res => { const q = indexedDB.open('kw-save'); q.onerror = () => res([]); q.onsuccess = () => { const d = q.result; if (!d.objectStoreNames.length) { d.close(); return res([]); } const t = d.transaction(['jobs', 'parts']), g = t.objectStore('jobs').getAll(), k = t.objectStore('parts').getAllKeys(); t.oncomplete = () => { d.close(); res(g.result.map(j => ({ s: j.state, e: j.err, w: j.warn, sv: !!j.savedAt, n: j.name, left: k.result.length, y: k.result.filter(x => /:y$/.test(x[0])).length }))); }; }; })).catch(() => []);
   const clear = async () => { await p.goto('https://m.youtube.com/'); await p.waitForTimeout(500); await p.evaluate(() => { sessionStorage.clear(); return new Promise(res => { const q = indexedDB.open('kw-save'); q.onsuccess = () => { const t = q.result.transaction(['jobs', 'parts'], 'readwrite'); t.objectStore('jobs').clear(); t.objectStore('parts').clear(); t.oncomplete = () => { q.result.close(); res(); }; }; }); }); dl = []; };
   const VID = 'abcdefghijk';
-  const open = async (o, url) => { O = Object.assign({ vid: VID, title: '내 영상: 시험 / 1편', dur: 120 }, o); await clear(); await p.goto('https://m.youtube.com' + (url || '/watch?v=' + VID)); await p.waitForTimeout(1500); };
+  const open = async (o, url) => { O = Object.assign({ vid: VID, title: '내 영상: 시험 / 1편', dur: 120 }, o); await clear(); await p.goto((/ytm$/.test(url) ? 'https://music.youtube.com' : 'https://m.youtube.com') + (url || '/watch?v=' + VID)); await p.waitForTimeout(1500); };
   const pick = async re => {
     await p.evaluate(() => document.getElementById('kr-save').click()); await p.waitForTimeout(400);
     const sheet = await p.evaluate(() => { const w = document.getElementById('kw-savepick'); return w ? w.innerText.replace(/\n+/g, ' | ') : '창 없음: ' + ((document.getElementById('kw-savetoast') || {}).textContent || ''); });
@@ -57,7 +62,20 @@ const probe = (f, v, a) => {
     console.log('돌아옴:', p.url().replace('https://m.youtube.com', ''), '| 버튼 줄:', await p.evaluate(() => !!document.getElementById('kr-bar')), '| 받기 모드 끝:', await p.evaluate(() => sessionStorage.getItem('krSave') === null), '| 화질 설정 되돌림:', await p.evaluate(() => (JSON.parse((JSON.parse(localStorage.getItem('yt-player-quality')) || { data: '{}' }).data).quality)));
   });
   await T('ad+dub+resume+lost 720p', async n => { await open({ ad: true, dub: true, resume: 70, lose: 1 }); await pick('720p'); await done(n, await wait(), '720.mp4', 'orig.mp4'); });
-  await T('audio only', async n => { await open({}); await pick('소리만'); await done(n, await wait(), '', 'orig.mp4'); });
+  await T('audio only', async n => { await open({}); await pick('음악으로'); await done(n, await wait(), '', 'orig.mp4'); });
+  // 음악: 곡 정보·표지가 파일 안에 들어가고, 누르지 않아도 저장되는지 (보관 장소가 '사진 앱'이어도)
+  const tags = f => { const j = JSON.parse(run('ffprobe', ['-v', 'quiet', '-show_entries', 'format_tags:stream=codec_type,width,height', '-of', 'json', f]).stdout), t = j.format.tags, v = j.streams.find(x => x.codec_type === 'video'); const px = v ? [...spawnSync('ffmpeg', ['-v', 'error', '-i', f, '-map', '0:v', '-vf', 'scale=3:3', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']).stdout] : []; const col = i => { const [r, g, b] = px.slice(i * 3); return r > 150 && g > 150 ? '노랑' : r > 150 ? '빨강' : g > 90 ? '초록' : b > 150 ? '파랑' : '검정'; }; return `곡=${t.title} 가수=${t.artist} 앨범=${t.album || '-'} 연도=${t.date || '-'} 표지=${v ? v.width + 'x' + v.height + ' ' + [...new Set([0, 1, 2, 3, 4, 5, 6, 7, 8].map(col))].join() : '없음'}`; };
+  const music = async (label, o, url) => {
+    await open(Object.assign({ cat: 'Music' }, o), url); await p.evaluate(() => localStorage.setItem('gm_saveSet', '{"saveTo":"photos"}')); await p.reload(); await p.waitForTimeout(1500);
+    const sheet = await pick('음악으로 받기'), j = await wait();
+    let t = '저장 안 됨'; if (dl[0]) { const f = path.join(OUT, `yt-${name}-${label.replace(/\W/g, '')}.m4a`); await dl[0].saveAs(f); t = `${path.extname(dl[0].suggestedFilename())} ${tags(f)} 소리 같음=${hash(f, 'a') === hash(path.join(FX, 'orig.mp4'), 'a')}`; }
+    await p.waitForTimeout(700); console.log(`${label}: ${j.s} ${t}${j.e || ''}\n    [${sheet}]\n    화면: ${(await p.evaluate(() => (document.getElementById('kw-yt') || {}).innerText || '')).replace(/\n+/g, ' | ')} | 사진 앱 줄: ${await p.evaluate(() => !!document.getElementById('kw-savedone'))}`);
+    await p.evaluate(() => localStorage.removeItem('gm_saveSet'));
+  };
+  await T('music topic', n => music(n, { title: 'Dynamite', author: 'BTS - Topic', desc: 'Provided to YouTube by HYBE\n\nDynamite · BTS\n\nBE\n\n℗ BIGHIT MUSIC / HYBE\n\nReleased on: 2020-11-20\n\nAuto-generated by YouTube.' }));
+  await T('music panel', n => music(n, { title: "IU '밤편지' MV", author: '1theK', data: { currentVideoEndpoint: { watchEndpoint: { videoId: VID } }, engagementPanels: [{ a: { items: [{ cards: [{ videoAttributeViewModel: { title: '밤편지', subtitle: '아이유', secondarySubtitle: { content: 'Palette' }, image: { sources: [{ url: 'https://lh3.test/x=w120-h120-l90-rj' }] } } }] }] } }] } }));
+  await T('music title', n => music(n, { title: '이문세 - 옛사랑 [Official Video]', author: '이문세 공식', nomax: true }));
+  await T('music.youtube.com', async n => { await music(n, { title: 'Dynamite', author: 'BTS' }, '/watch?v=' + VID + '&list=PL1&ytm'); });
   await T('shorts', async n => { await open({ short: true, dur: 12, vid: 'SHORTSID001' }, '/shorts/SHORTSID001'); await pick('1080p'); await done(n, await wait(), 's1080.mp4', 'sorig.mp4'); });
   await T('closed midway', async n => {
     await open({ net: 150 }); await pick('1080p'); await p.waitForTimeout(4500);

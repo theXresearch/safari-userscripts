@@ -54,9 +54,9 @@ window.__mock = function (O) {
     lane('v').catch(e => { log.err = 'v ' + e.message; }); lane('a').catch(e => { log.err = 'a ' + e.message; });
   };
   el.addEventListener('ended', () => { if (ad) { ad = false; start(O.resume || 0); el.play().catch(() => {}); } else { log.next = 1; cur = 'NEXTVIDEO99'; } });
-  const pr = () => ({ playabilityStatus: O.bad ? { status: 'LOGIN_REQUIRED', reason: O.bad } : { status: 'OK' }, videoDetails: { videoId: cur, title: O.title, lengthSeconds: String(Math.floor(O.dur)), isLive: !!O.live },
+  const pr = () => ({ playabilityStatus: O.bad ? { status: 'LOGIN_REQUIRED', reason: O.bad } : { status: 'OK' }, microformat: { playerMicroformatRenderer: { category: O.cat || 'Education' } }, videoDetails: { videoId: cur, title: O.title, author: O.author || '채널', shortDescription: O.desc || '', lengthSeconds: String(Math.floor(O.dur)), isLive: !!O.live },
     streamingData: { adaptiveFormats: [['1080p', 4e6], ['720p60', 1.5e6], ['360p', 3e5]].map(([l, b]) => ({ qualityLabel: l, mimeType: 'video/mp4; codecs="avc1.640028"', contentLength: String(b * O.dur / 8) })).concat({ qualityLabel: '2160p', mimeType: 'video/webm; codecs="vp9"', contentLength: '9' }, { mimeType: 'audio/mp4; codecs="mp4a.40.2"', contentLength: String(16000 * O.dur) }) } });
-  Object.assign(pl, { getPlayerResponse: pr, getVideoData: () => ({ video_id: cur, title: O.title, author: '채널' }), getCurrentTime: () => el.currentTime, getDuration: () => (ad ? 6 : O.dur),
+  Object.assign(pl, { getPlayerResponse: pr, getVideoData: () => ({ video_id: cur, title: O.title, author: O.author || '채널' }), getCurrentTime: () => el.currentTime, getDuration: () => (ad ? 6 : O.dur),
     getAvailableQualityLevels: () => (O.short ? ['hd1080'] : ['hd1080', 'hd720', 'medium', 'auto']), getPlaybackQuality: () => q, isMuted: () => el.muted, mute: () => { el.muted = true; }, unMute: () => { el.muted = false; },
     setPlaybackQualityRange: x => { log.sets.push(x); pinned = true; setTimeout(() => { if (LV[x]) q = x; }, 400); }, seekTo: t => { log.seeks++; el.currentTime = t; }, playVideo: () => el.play(), pauseVideo: () => el.pause(),
     loadVideoById: o => { log.reloads = (log.reloads || 0) + 1; cur = o.videoId; start(o.startSeconds || 0); el.play().catch(() => {}); },

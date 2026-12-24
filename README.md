@@ -44,6 +44,7 @@ Userscripts 확장 프로그램이 주기적으로 새 버전을 확인하고, �
 **영상 받기 (⬇)**
 
 - **YouTube**: 시청 화면·Shorts의 버튼 줄에서 ⬇ → 화질(또는 소리만) 선택 → 같은 탭이 '받기 전용 화면'으로 바뀌어 소리 없이 빠르게 넘기며 받음 → `📷 사진 앱에 저장` → `비디오 저장`. 중간에 닫혀도 그 영상에서 ⬇를 다시 누르면 이어받습니다.
+- **YouTube 음악**: ⬇ → `🎵 음악으로 받기` → m4a 한 곡으로 받아 파일 앱(Downloads)에 자동 저장. 곡 제목·가수·앨범·연도·표지 그림이 파일 안에 들어가 음악 앱에서 바로 정리됩니다. YouTube Music(music.youtube.com)에서도 됩니다.
 
 일반 사이트:
 
@@ -111,4 +112,6 @@ GitHub에 올리면(push) 자동으로 시험이 돌아갑니다(`.github/workfl
 - SponsorBlock k-익명 조회: https://github.com/ajayyy/SponsorBlock/wiki/K-Anonymity
 - 광고 일정 미리 빼기(json-prune 방식): uBlock Origin / AdGuard YouTube 규칙
 - 원래 음성 고정: Greasy Fork "YouTube Original Audio Priority"
+- 곡 정보 읽는 방법(음반사 곡의 설명 형식, 설명란의 '음악' 칸): [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense), [YouTube.js](https://github.com/LuanRT/YouTube.js) (MIT) 참고
+- YouTube 조각 저장 방식: [AcervoTube-userscript](https://github.com/adriel45dev/AcervoTube-userscript), [media-source-extract](https://github.com/Momo707577045/media-source-extract), [ios-safari-youtube-cleanup](https://github.com/YTsnipers/ios-safari-youtube-cleanup) (MIT, 아이폰 플레이어 측정 기록) 참고 (코드는 직접 작성)
 - MP4로 합치기·검사: [Mediabunny](https://github.com/Vanilagy/mediabunny) (MPL-2.0, 필요한 기능만 묶어 `lib/`에 두고 `@require`로 불러옴). 받기 방식은 Momo707577045/m3u8-downloader, Greasy Fork "StreamGrabber" 참고
