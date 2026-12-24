@@ -3,7 +3,7 @@
   // (이름만 담긴 자료이고 프로그램 코드는 받지 않음. 모양이 이상한 값은 버리고 아래 기본값을 씀)
   const RULES = (() => {
     const base = {
-      v: 1,
+      v: 2,
       player: '#movie_player',
       players: '#movie_player, #shorts-player, .html5-video-player',
       adClass: ['ad-showing', 'ad-interrupting'],
@@ -14,7 +14,11 @@
       shortsBox: '#carousel-player-slot',
       nextShort: 'button[aria-label*="다음 동영상"], button[aria-label*="Next video"], #navigation-button-down button',
       topbar: 'ytm-mobile-topbar-renderer, #header-bar',
-      logo: 'ytm-home-logo'
+      logo: 'ytm-home-logo',
+      musicPage: 'ytmusic-player-page',
+      musicNext: 'ytmusic-player-page .next-button, ytmusic-player-bar .next-button',
+      musicPromo: 'ytmusic-mealbar-promo-renderer',
+      musicStill: 'ytmusic-you-there-renderer'
     };
     try {
       const got = JSON.parse(localStorage.getItem('krRules')), text = s => typeof s === 'string' && s.length > 0 && s.length < 600;

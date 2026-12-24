@@ -11,7 +11,7 @@ const probe = (f, v, a) => {
 };
 (async () => {
   const name = process.env.BROWSER || 'chromium', b = await pw[name].launch(), errs = [], VID = 'abcdefghijk';
-  const ctx = await b.newContext({ acceptDownloads: true, viewport: { width: 390, height: 844 } }), p = await ctx.newPage(); p.on('pageerror', e => errs.push(e.message));
+  const ctx = await b.newContext({ acceptDownloads: true, viewport: { width: 390, height: 844 } }), p = await ctx.newPage(); p.on('pageerror', e => { if (!/youtube\.json due to access control/.test(e.message)) errs.push(e.message); });   // (이름표를 받는 중에 페이지를 옮기면 WebKit이 내는 알림)
   let O = {}, dl = [], rules = ''; p.on('download', d => dl.push(d));
   const MOCK = fs.readFileSync(path.join(__dirname, 'yt-mock.js'), 'utf8');
   await ctx.route('**/*', r => {

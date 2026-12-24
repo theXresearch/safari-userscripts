@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Save
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.24.2
+// @version      2026.12.24.3
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.user.js
@@ -26,7 +26,7 @@
   // 받은 조각은 이 사이트의 저장 공간(IndexedDB)에 차곡차곡 쌓음 → 메모리를 적게 쓰고, 중간에 끊겨도 이어받기
   // 다 받으면 조각을 한 파일로 묶어 '파일에 저장'(파일 앱 → 다운로드) 또는 '공유'(사진 앱에 저장 등)
   const ROOT = document.documentElement;
-  const VERSION = '2026.12.24.2';
+  const VERSION = '2026.12.24.3';
   ROOT.dataset.kwVerSave = VERSION;   // web-main ⚙ '업데이트 확인'용
   const MAX_PARALLEL = 8, MIN_PARALLEL = 2;   // 동시에 받는 조각 수 (서버가 버거워하면 줄이고, 잘 되면 다시 늘림)
   const CHUNK = 4 << 20;                 // 일반 영상 파일은 4MB씩
@@ -1098,11 +1098,16 @@
   const ytCmd = c => { ROOT.dataset.krCapCmd = c; document.dispatchEvent(new Event('kr-cap-cmd')); };
   const ytJob = (c, v) => ({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), src: c.u, page: location.href, created: Date.now(), done: 0, bytes: 0,
     state: 'pause', kind: 'yt', ver: 2, vid: c.vid, name: cleanName(c.name) || c.vid, h: v ? v.h : 0, vh: v ? v.h : 0, bw: v ? v.bw : 0, dur: c.dur, segs: [], maps: [], total: 0 });
+  const YTM = location.hostname.startsWith('music.');
+  const away = back => new URL(back).origin !== location.origin;      // 돌아갈 곳이 다른 사이트 (YouTube Music에서 넘어온 경우)
+  // YouTube Music 화면에서 받지 못할 때만: 같은 곡을 m.youtube.com에서 받고 돌아옴
+  const ytHandOff = async j => {
+    await GM.setValue('ytAsk', JSON.stringify({ at: Date.now(), vid: j.vid, name: j.name, dur: j.dur, tags: j.tags, art: j.art, back: ytSave.back }));
+    await remove(j);
+    sessionStorage.removeItem('krSave');
+    location.replace(`https://m.youtube.com/watch?v=${j.vid}&t=0`);
+  };
   const ytOpen = async (j, back) => {
-    if (location.hostname.startsWith('music.')) {          // YouTube Music → 같은 곡을 m.youtube.com에서 받고 돌아옴
-      await GM.setValue('ytAsk', JSON.stringify({ at: Date.now(), vid: j.vid, name: j.name, dur: j.dur, tags: j.tags, art: j.art, back: location.href }));
-      return location.assign(`https://m.youtube.com/watch?v=${j.vid}&t=0`);
-    }
     if (!ROOT.dataset.krPage && !ytSave) throw new Error('YT Page 스크립트가 동작하지 않음 → 설치·켜짐 확인');
     j.state = 'run'; j.err = '';
     await save(j);
@@ -1110,11 +1115,12 @@
     sessionStorage.setItem('krSave', JSON.stringify({ id: j.id, vid: j.vid, q: h, audio: !!j.audioOnly, bytes: j.bytes || 0, dur: j.dur || 0, at: ytSave ? ytSave.at : +ROOT.dataset.krT || 0, back: back || (ytSave ? ytSave.back : location.href) }));
     // 처음부터 그 화질로 시작하게 (평소 화질은 돌아갔을 때 yt-main이 다시 맞춤)
     try { localStorage.setItem('yt-player-quality', JSON.stringify({ data: JSON.stringify({ quality: h, previousQuality: h }), expiration: Date.now() + 864e5, creation: Date.now() })); } catch (e) {}
-    location.replace(`${location.origin}/watch?v=${j.vid}&t=0`);   // t=0: 보던 자리가 아니라 처음부터. replace: 뒤로 가기에 같은 영상이 두 번 남지 않게
+    const list = YTM && new URLSearchParams(location.search).get('list');   // 음악: 듣던 재생목록을 그대로 (돌아왔을 때 다음 곡이 이어지게)
+    location.replace(`${location.origin}/watch?v=${j.vid}${list ? '&list=' + encodeURIComponent(list) : ''}&t=0`);   // t=0: 보던 자리가 아니라 처음부터. replace: 뒤로 가기에 같은 영상이 두 번 남지 않게
   };
   // YouTube Music에서 넘어온 곡이면 바로 받기 시작
   const ytAsked = async () => {
-    if (!YT || ytSave || location.hostname.startsWith('music.')) return;
+    if (!YT || ytSave || YTM) return;
     const a = await gmJson('ytAsk', {});
     if (!a.vid || a.vid !== new URLSearchParams(location.search).get('v')) return;
     gmSetV('ytAsk', '');
@@ -1162,7 +1168,7 @@
     if (!ytSave) return;
     const back = ytSave.back, box = document.getElementById('kw-yt');
     sessionStorage.removeItem('krSave'); sessionStorage.removeItem(SAVING);
-    if (/^https:\/\/music\./.test(back)) return location.replace(back);
+    if (away(back)) return location.replace(back);
     ytSave = null;
     if (box) box.remove();
     document.dispatchEvent(new Event('kr-save-end'));
@@ -1181,7 +1187,10 @@
       if (c.id !== j.id) { if (Date.now() - t0 > 8000) throw new Error('YT Page 스크립트가 없거나 예전 버전 → 두 파일(yt-page, web-save)을 모두 새 버전으로'); }
       else {
         j.bytes = c.bytes || j.bytes; j.prog = c.p;
-        if (c.st === 'err') throw new Error(c.msg);
+        if (c.st === 'err') {
+          if (YTM && !/멈춤|DRM|저장 공간|실시간/.test(c.msg)) { await ytHandOff(j); await sleep(20000); }
+          throw new Error(c.msg);
+        }
         if (c.st === 'url') return ytByUrl(j, c);
         if (c.st === 'done') break;
       }
@@ -1222,7 +1231,6 @@
   const ytPick = async () => {
     ROOT.dataset.krInfo = ''; ROOT.dataset.krCmd = 'info'; document.dispatchEvent(new Event('kr-cmd'));
     let i = {}; try { i = JSON.parse(ROOT.dataset.krInfo) || {}; } catch (e) {}
-    const YTM = location.hostname.startsWith('music.');
     const vid = (location.pathname.match(/^\/shorts\/([\w-]{11})/) || [])[1] || (YTM && i.vid) || new URLSearchParams(location.search).get('v') || i.vid;
     if (!vid) return toast('영상을 연 뒤 누르세요');
     if (!ROOT.dataset.krPage) return toast('YT Page 스크립트가 동작하지 않음 → 설치·켜짐 확인');
@@ -1291,8 +1299,8 @@
       note.textContent = { run: '이 화면을 켜 두세요. 중간에 닫혀도 이어받습니다.', merge: '거의 다 됐습니다. 화면을 켜 두세요.',
         done: files ? '✓ 저장했습니다 — 파일 앱의 Downloads 폴더. (Safari가 물으면 Download)' : '', error: '받아 둔 만큼은 남아 있어, 다시 시도하면 이어받습니다.' }[st] || '';
       if (st === 'done' && !files) prepare(j).catch(() => {});       // 누르는 즉시 공유 화면이 열리게
-      // 저장까지 끝났으면 저절로 보던 화면으로 (YouTube Music은 다른 사이트라 저장이 끊기지 않게 직접 누름)
-      if ((st === 'gone' || (st === 'done' && files && j.savedAt)) && !leaving && !/^https:\/\/music\./.test(ytSave.back)) { leaving = true; setTimeout(ytEnd, 3000); }
+      // 저장까지 끝났으면 저절로 보던 화면으로 (다른 사이트로 돌아가는 경우만 저장이 끊기지 않게 직접 누름)
+      if ((st === 'gone' || (st === 'done' && files && j.savedAt)) && !leaving && !away(ytSave.back)) { leaving = true; setTimeout(ytEnd, 3000); }
       const key = st + !!files;
       if (shape === key) return;
       shape = key;

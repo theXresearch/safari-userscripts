@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Page
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.24.2
+// @version      2026.12.24.3
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-page.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-page.user.js
@@ -37,7 +37,8 @@
 
   // (document-start 순간에는 <html>이 아직 없을 수 있어 그때그때 찾음)
   const root = () => document.documentElement;
-  const VERSION = '2026.12.24.2';
+  const VERSION = '2026.12.24.3';
+  const MUSIC = location.hostname === 'music.youtube.com';   // YouTube Music: 잠금 화면 버튼·다음 곡은 자체 기능이 이미 잘 되어 있어 건드리지 않음
 
   // >>> 공통 코드 yt-rules (tools/shared/yt-rules.js를 고친 뒤 node tools/sync-shared.js)
   // YouTube가 바꿀 수 있는 이름(화면 요소·자료 항목)을 모두 여기 모음. 이름이 바뀌면 GitHub의 rules/youtube.json만 고치면
@@ -45,7 +46,7 @@
   // (이름만 담긴 자료이고 프로그램 코드는 받지 않음. 모양이 이상한 값은 버리고 아래 기본값을 씀)
   const RULES = (() => {
     const base = {
-      v: 1,
+      v: 2,
       player: '#movie_player',
       players: '#movie_player, #shorts-player, .html5-video-player',
       adClass: ['ad-showing', 'ad-interrupting'],
@@ -56,7 +57,11 @@
       shortsBox: '#carousel-player-slot',
       nextShort: 'button[aria-label*="다음 동영상"], button[aria-label*="Next video"], #navigation-button-down button',
       topbar: 'ytm-mobile-topbar-renderer, #header-bar',
-      logo: 'ytm-home-logo'
+      logo: 'ytm-home-logo',
+      musicPage: 'ytmusic-player-page',
+      musicNext: 'ytmusic-player-page .next-button, ytmusic-player-bar .next-button',
+      musicPromo: 'ytmusic-mealbar-promo-renderer',
+      musicStill: 'ytmusic-you-there-renderer'
     };
     try {
       const got = JSON.parse(localStorage.getItem('krRules')), text = s => typeof s === 'string' && s.length > 0 && s.length < 600;
@@ -585,7 +590,8 @@
     return () => {
       off = true; clearInterval(beat);
       delete root().dataset.krCap;
-      const want = localStorage.getItem('krQuality') || 'small', lv = call('getAvailableQualityLevels') || [];
+      const want = MUSIC ? 'auto' : localStorage.getItem('krQuality') || 'small', lv = call('getAvailableQualityLevels') || [];
+      if (MUSIC) call('setPlaybackQualityRange', 'auto', 'auto');
       if (want !== 'auto' && lv.length) { const q = pickQuality(want, lv); call('setPlaybackQualityRange', q, q); }
       Y.seek(S.at || 0); Y.pause();
       if (has('unMute')) call('unMute'); else if (Y.video()) Y.video().muted = false;
@@ -618,7 +624,7 @@
       switch (root().dataset.krCmd) {
         case 'play':   play(); break;
         case 'pause':  pause(); break;
-        case 'next':   if (p && p.nextVideo) p.nextVideo(); break;
+        case 'next':   { const n = MUSIC && document.querySelector(RULES.musicNext); if (n) n.click(); else if (p && p.nextVideo) p.nextVideo(); break; }
         // 위치 이동은 반드시 YouTube 자체 기능으로 (영상에 직접 이동시키면 YouTube가 새 구간을 못 불러와 멈춤)
         case 'seek':   if (p && p.seekTo) p.seekTo(+root().dataset.krArg, true); break;
         case 'speed':  if (p && p.setPlaybackRate) p.setPlaybackRate(+root().dataset.krArg); break;
@@ -671,7 +677,7 @@
   };
   let msFor = '', tick = 0;
   const updateSession = (p, v) => {
-    if (!ms || !p || !p.getVideoData) return;
+    if (MUSIC || !ms || !p || !p.getVideoData) return;
     const data = p.getVideoData() || {}, id = data.video_id || '';
     // 영상이 바뀔 때(그리고 30초마다 한 번) 버튼 연결·제목을 다시 설정 → YouTube가 덮어써도 복구
     if (id && (id !== msFor || tick % 60 === 0)) {
@@ -727,7 +733,7 @@
   };
   // 처음 페이지 데이터 (m.youtube.com은 글자로 들어 있다가 나중에 해석됨)
   let initTries = 0;
-  const readInitial = setInterval(() => {
+  const readInitial = !MUSIC && setInterval(() => {
     try {
       const d = window.ytInitialData;
       if (d) { const o = typeof d === 'string' ? JSON.parse(d) : d; collectDates(o); noteSong(o); publishDates(); clearInterval(readInitial); }
@@ -736,7 +742,7 @@
   }, 500);
   // 이후 목록 데이터: YouTube가 받는 응답을 함께 읽기만 함 (응답 자체는 그대로 YouTube에 전달)
   const origFetch = window.fetch;
-  window.fetch = function (...args) {
+  if (!MUSIC) window.fetch = function (...args) {
     const p = origFetch.apply(this, args);
     try {
       const url = String(args[0] && args[0].url || args[0] || '');
@@ -827,7 +833,7 @@
       const vd = (p.getVideoData && p.getVideoData()) || {}, ch = vd.author || '', vid = vd.video_id || '';
       if (vid && (root().dataset.krVid !== vid || root().dataset.krChan !== ch)) { root().dataset.krChan = ch; root().dataset.krVid = vid; }
       if (vid && vid !== st.vid) { st.vid = vid; st.skips = 0; }
-      if (tick % 2 === 0 && !document.hidden) { fixAudio(p, v); fixCaptions(p); }   // 1초마다, 화면이 보일 때만
+      if (!MUSIC && tick % 2 === 0 && !document.hidden) { fixAudio(p, v); fixCaptions(p); }   // 1초마다, 화면이 보일 때만
       const stat = JSON.stringify(st);
       if (root().dataset.krStat !== stat) root().dataset.krStat = stat;
     } catch (e) {}

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Main
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.24.2
+// @version      2026.12.24.3
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.user.js
@@ -29,6 +29,12 @@
     return;
   }
 
+  // YouTube Music(music.youtube.com)은 화면 구조가 m.youtube.com과 전혀 다름: 재생 화면이 목록 위에 겹쳐 있고, 접으면 '숨김' 상태로 그대로 남음.
+  // → 화면을 고치는 기능(로고·칩 숨김, 영상 밀어 올리기, 끌어내리기, 진행 막대, 가로 전체화면, 목록 정리)은 음악에서는 하나도 쓰지 않음.
+  //   (12.24.2까지는 그대로 적용돼 재생 화면이 위로 밀리고, 접은 재생 화면의 배경이 목록 위에 남아 누름을 가로챘음)
+  //   음악에서 하는 일: 광고 빼기, 백그라운드 재생, 스폰서 구간, 속도(음악은 따로 기억, 기본 1배), 취침 타이머, ⬇ 받기
+  const MUSIC = location.hostname === 'music.youtube.com';
+
   // 받기 전용 화면 (web-save가 연 것): 시청 기능은 모두 쓰지 않음. 받기가 끝나면 그 자리에서 시작
   try {
     const s = JSON.parse(sessionStorage.getItem('krSave'));
@@ -41,7 +47,7 @@
   // (이름만 담긴 자료이고 프로그램 코드는 받지 않음. 모양이 이상한 값은 버리고 아래 기본값을 씀)
   const RULES = (() => {
     const base = {
-      v: 1,
+      v: 2,
       player: '#movie_player',
       players: '#movie_player, #shorts-player, .html5-video-player',
       adClass: ['ad-showing', 'ad-interrupting'],
@@ -52,7 +58,11 @@
       shortsBox: '#carousel-player-slot',
       nextShort: 'button[aria-label*="다음 동영상"], button[aria-label*="Next video"], #navigation-button-down button',
       topbar: 'ytm-mobile-topbar-renderer, #header-bar',
-      logo: 'ytm-home-logo'
+      logo: 'ytm-home-logo',
+      musicPage: 'ytmusic-player-page',
+      musicNext: 'ytmusic-player-page .next-button, ytmusic-player-bar .next-button',
+      musicPromo: 'ytmusic-mealbar-promo-renderer',
+      musicStill: 'ytmusic-you-there-renderer'
     };
     try {
       const got = JSON.parse(localStorage.getItem('krRules')), text = s => typeof s === 'string' && s.length > 0 && s.length < 600;
@@ -85,11 +95,12 @@
   const loadJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
 
   // ================= 설정 (⚙ 버튼으로 켜고 끔, yt-page도 같은 값을 읽음) =================
-  const VERSION = '2026.12.24.2';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
+  const VERSION = '2026.12.24.3';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
   const SET = Object.assign({ prune: true, origAudio: true, sb: true, chanSpeed: true, fresh: true, rest: true, tidy: true, endCards: true,
-    shortsNormal: false, swipeBack: true, capLang: '', sbCats: SB_ALL.filter(c => c[2]).map(c => c[0]) }, loadJson('krSet', {}));
+    shortsNormal: false, swipeBack: true, capLang: '', sbCats: SB_ALL.filter(c => c[2]).map(c => c[0]) }, MUSIC ? { rest: false } : {}, loadJson('krSet', {}));
   const saveSet = () => localStorage.setItem('krSet', JSON.stringify(SET));
   const applySet = () => {   // CSS로 처리하는 항목은 <html> 표시로 켜고 끔
+    if (MUSIC) return;
     if (SET.tidy) html.dataset.krTidy = '1'; else delete html.dataset.krTidy;
     if (SET.endCards) html.dataset.krEndcards = '1'; else delete html.dataset.krEndcards;
   };
@@ -98,16 +109,19 @@
   // 속도 기억 (저장값은 가장 가까운 YouTube 속도로. 기본 1.25배)
   //  · Shorts: 채널과 관계없이 'Shorts 속도' 하나 → 한 번 바꾸면 다음 편도 그 속도
   //  · 일반 영상: 채널별 속도(설정에서 켠 경우) → 없으면 전체 속도
+  //  · YouTube Music: 음악 속도 하나 (기본 1배)
   const chanSpeeds = loadJson('krChanSpeed', {});
   const nearest = s => SPEEDS.reduce((a, b) => (Math.abs(b - s) < Math.abs(a - s) ? b : a));
   // 지금 영상의 채널 이름 (yt-page가 영상 ID와 함께 알려 줌). 앞 영상의 채널이면 빈 값 → 엉뚱한 채널에 저장·적용하지 않음
   const chan = () => { const ds = html.dataset; return (ds.krVid && ds.krVid !== (shortsId() || vidId()) ? '' : ds.krChan) || ''; };
   const getSpeed = () => {
+    if (MUSIC) return nearest(+localStorage.getItem('krMusicSpeed') || 1);
     const base = +localStorage.getItem('krSpeed') || 1.25;
     return nearest(isShorts() ? +localStorage.getItem('krShortsSpeed') || base : (SET.chanSpeed && chanSpeeds[chan()]) || base);
   };
   const setSpeed = x => {
-    if (isShorts()) localStorage.setItem('krShortsSpeed', x);
+    if (MUSIC) localStorage.setItem('krMusicSpeed', x);
+    else if (isShorts()) localStorage.setItem('krShortsSpeed', x);
     else if (SET.chanSpeed && chan()) {
       delete chanSpeeds[chan()];                     // 최근에 고른 채널이 맨 뒤로
       chanSpeeds[chan()] = x;
@@ -131,7 +145,8 @@
     e.preventDefault(); e.stopImmediatePropagation();
     location.href = '/watch?v=' + m[1];
   }, true);
-  const vidId = () => new URLSearchParams(location.search).get('v');
+  // 지금 영상 ID. 음악은 재생 화면을 접으면 주소가 목록으로 바뀌므로 플레이어가 알려 준 것(yt-page)을 씀
+  const vidId = () => (MUSIC && html.dataset.krVid) || new URLSearchParams(location.search).get('v');
   const pageKey = () => (isShorts() ? location.pathname : (vidId() || ''));
   const playerEl = () => document.querySelector(RULES.players);
   const isAd = () => { const p = playerEl(); return !!p && RULES.adClass.some(c => p.classList.contains(c)); };
@@ -457,7 +472,7 @@
     if (spdKey !== pageKey()) resetSpeed();
     if (spdOk || spdTries > 8) return;
     spdTries++;
-    if (!isShorts() && SET.chanSpeed && html.dataset.krPage && !chan() && spdTries < 4) return;   // 채널을 알 때까지 잠깐 기다림 (최대 3초)
+    if (!MUSIC && !isShorts() && SET.chanSpeed && html.dataset.krPage && !chan() && spdTries < 4) return;   // 채널을 알 때까지 잠깐 기다림 (최대 3초)
     const s = getSpeed();
     if (v.playbackRate === s) spdOk = true; else cmd('speed', v, s);
   };
@@ -470,6 +485,7 @@
   // 화질: YouTube '선호 화질'로 저장 → 새 영상이 처음부터 그 화질로 시작 (재생 도중 바꾸면 iOS가 멈추므로)
   // 소리: YouTube가 '음소거'를 기억하면 '소리 켜짐'으로 바꿔 둠
   const saveQualityPref = () => {
+    if (MUSIC) return localStorage.removeItem('yt-player-quality');   // 음악은 YouTube가 알아서 고르게 둠 (예전 버전이 고정한 240p나 받기 때 쓴 낮은 화질이 남지 않게)
     const ht = QHEIGHT[getQuality()];
     try { ht ? saveYt('yt-player-quality', { quality: ht, previousQuality: ht }) : localStorage.removeItem('yt-player-quality'); } catch (e) {}
   };
@@ -538,7 +554,7 @@
     html[data-kr-tidy] :is(img[src*="yt3.ggpht.com"], img[src*="yt3.googleusercontent.com"]):not(ytm-pivot-bar-renderer *, ytm-topbar-menu-button-renderer *)
     { visibility: hidden !important; }`;
   const ensureCss = () => {
-    if (document.getElementById('kr-css')) return;
+    if (MUSIC || document.getElementById('kr-css')) return;
     const s = document.createElement('style');
     s.id = 'kr-css';
     s.textContent = CSS;
@@ -563,6 +579,10 @@
   const onEnded = v => {
     if (resting) return;
     if (sleepEnd) { setSleep(0); return; }   // 취침 타이머 '이 영상 끝나면' → 다음 영상으로 넘기지 않음
+    if (MUSIC) {                             // 음악은 스스로 다음 곡으로 넘어감. 3초가 지나도 그대로일 때만 '다음' 한 번
+      const key = pageKey();
+      return setTimeout(() => { if (!resting && pageKey() === key && v.ended) cmd('next', v); }, 3000);
+    }
     if (isShorts()) return nextShort();
     if (document.hidden) return cmd('next', v);
     const key = pageKey();
@@ -706,7 +726,7 @@
   // YouTube는 볼수록 목록·Shorts가 화면에 계속 쌓임. 예전처럼 1초마다 전체를 다시 훑으면 볼수록 느려짐 →
   // 새로 생기거나 내용이 바뀐 부분만 모아 두었다가(0.2초) 그 안에서만 찾아 처리. 가만히 있으면 일하지 않음.
   const newTasks = [];                                      // [찾을 요소 이름, 할 일]
-  const onNew = (sel, fn) => newTasks.push([sel, fn]);
+  const onNew = (sel, fn) => { if (!MUSIC) newTasks.push([sel, fn]); };
   const changed = new Set();
   let flushTimer = 0;
   const flush = () => timed(() => {
@@ -726,9 +746,9 @@
     });
     roots.forEach(r => { try { cleanHeader(r); } catch (err) {} });
   });
-  const touch = e => { if (e) changed.add(e); if (!flushTimer) flushTimer = setTimeout(flush, 200); };
+  const touch = e => { if (MUSIC) return; if (e) changed.add(e); if (!flushTimer) flushTimer = setTimeout(flush, 200); };
   const rescan = () => touch(document.body);                // 다른 화면으로 옮겼거나 설정을 바꾼 경우: 한 번만 전체
-  new MutationObserver(ms => {
+  if (!MUSIC) new MutationObserver(ms => {
     ms.forEach(m => {
       if (m.type === 'childList') m.addedNodes.forEach(n => (n.nodeType === 1 ? touch(n) : n.nodeType === 3 && touch(n.parentElement)));
       else touch(m.type === 'characterData' ? m.target.parentElement : m.target);
@@ -957,10 +977,10 @@
   };
 
   // ================= 10. 가로로 돌리면 영상만 전체화면 =================
-  const fsGest = makeGest('kr-fs', () => pseudoFs.video(), () => +html.dataset.krT || 0,
+  const fsGest = !MUSIC && makeGest('kr-fs', () => pseudoFs.video(), () => +html.dataset.krT || 0,
      (v, t) => cmd('seek', v, t), () => true, () => '');   // YouTube: 이동은 YouTube 자체 기능으로
 
-  const pseudoFs = makeFs('kr-fs', v => cmd('play', v), v => { if (!nativeFs(v)) showFsBar(); },   // YouTube: 한 번 탭 = 조작 막대 보이기 (주소창이 가리면 iPhone 전체화면)
+  const pseudoFs = MUSIC ? { video: () => null, enter() {}, exit() {} } : makeFs('kr-fs', v => cmd('play', v), v => { if (!nativeFs(v)) showFsBar(); },   // YouTube: 한 번 탭 = 조작 막대 보이기 (주소창이 가리면 iPhone 전체화면)
      { z: 2147483646, dbl: (e, v) => {                              // 두 번 탭: 화면 왼쪽 1/3 = 10초 뒤로, 오른쪽 1/3 = 10초 앞으로
        const side = e.clientX < innerWidth / 3 ? -10 : e.clientX > innerWidth * 2 / 3 ? 10 : 0;
        if (!side) return;
@@ -970,6 +990,7 @@
 
   const landscape = matchMedia('(orientation: landscape)');
   const updateFs = v => {
+    if (MUSIC) return;
     const want = landscape.matches && !isShorts() && !!vidId() && !!v;
     // 재생 준비된 영상만 전체화면으로 (끝난 영상은 다음 영상이 로드된 뒤 다시 들어감)
     if (want && pseudoFs.video() !== v && !v.ended && v.readyState >= 2) {
@@ -1035,7 +1056,7 @@
   // YouTube는 세로 화면에서 플레이어를 위쪽에 고정(fixed/sticky)해 둠 → 내린 만큼 플레이어를 위로 밀어 올려
   // 아래 목록을 화면 전체로 보게 함. 화면 위치만 옮기므로 재생·소리는 그대로 계속됨.
   // (영상 밑 필터 칩 줄은 chipSize가 숨김) Shorts·가로 전체화면에서는 동작하지 않음.
-  const unstick = (() => {
+  const unstick = MUSIC ? () => {} : (() => {
     let boxes = [], scroller = null;
     // 스크롤 양: 페이지 전체가 스크롤되는 경우와, YouTube가 화면 크기의 상자 안에서 스크롤하는 경우(로그인 화면 등에서 확인) 모두
     const scrollTop = () => Math.max(window.scrollY || 0, (document.scrollingElement || {}).scrollTop || 0,
@@ -1078,7 +1099,7 @@
   // 화면 높이의 1/4 이상 내리고 놓으면 아래로 사라지면서 이전 화면(보던 목록)으로 돌아감. 덜 내리면 제자리로.
   // (iPhone Safari는 끄는 순간 페이지 스크롤로 가져가 손가락 신호를 끊어 버리므로, 아래로 끄는 것이 확실해지면
   //  그 뒤 움직임은 직접 처리 — 예전 버전이 실제 폰에서 동작하지 않던 원인)
-  (() => {
+  if (!MUSIC) (() => {
     let s = null;
     const page = () => document.querySelector('ytm-app') || document.body;   // 화면 전체 (위치 고정된 플레이어까지 함께 움직이도록)
     const reset = el => { el.style.removeProperty('transform'); el.style.removeProperty('opacity'); el.style.removeProperty('transition'); };
@@ -1141,6 +1162,7 @@
   // 보기만 함(터치는 영상으로 통과). 광고 중·전체화면 조작 막대가 보일 때는 숨김.
   // 일반 영상은 YouTube가 알려주는 시간(광고 제외)을, Shorts는 영상 자체 시간을 씀.
   const progBar = (v, ad) => {
+    if (MUSIC) return;   // 음악은 자체 진행 막대가 있음
     let b = document.getElementById('kr-prog');
     const fb = document.getElementById('kr-fsbar');
     let t = 0, d = 0;
@@ -1182,9 +1204,25 @@
   // 버튼 묶음 위치 (영상·목록을 가리지 않게)
   //  · 시청 화면 = 영상 위 검은 상단 바 안 (로고는 ▶ 아이콘만 남겨 자리를 만듦, 아이콘을 누르면 홈)
   //  · Shorts = 오른쪽 아래(세로) · 가로 전체화면·홈·검색 목록 = 숨김
+  //  · YouTube Music = 재생 화면 맨 윗줄의 빈자리 (재생 화면 안에 넣어 두므로 펴고 접을 때 함께 움직이고 함께 숨음)
+  const placeMusic = bar => {
+    const page = document.querySelector(RULES.musicPage), set = css => { if (bar.__krCss !== css) { bar.__krCss = css; bar.style.cssText = css; } };
+    if (!page) return set('display:none;');
+    if (bar.parentElement !== page) page.appendChild(bar);
+    const o = page.getBoundingClientRect(), W = 70;
+    // 윗줄에 보이는 단추들 사이에서, 오른쪽부터 처음으로 들어갈 수 있는 빈칸
+    const row = [...page.querySelectorAll('button, [role="button"]')].filter(e => !bar.contains(e)).map(e => [e, e.getBoundingClientRect()])
+      .filter(([e, r]) => r.width > 8 && r.height > 8 && r.top - o.top < 60 && getComputedStyle(e).visibility === 'visible').map(([, r]) => r).sort((a, b) => b.right - a.right);
+    if (!o.width || !row.length) return;                 // 접혀 있음(숨김) → 마지막 자리를 그대로 둠
+    let edge = o.right;
+    for (const r of row) { if (edge - r.right >= W + 6) break; edge = Math.min(edge, r.left); }
+    const mid = row[0].top + row[0].height / 2 - o.top;
+    set(`display:flex;position:absolute;z-index:10;gap:2px;top:${Math.round(mid - 17)}px;right:${Math.round(o.right - edge + 3)}px;`);
+  };
   const placeBar = () => {
     const bar = document.getElementById('kr-bar');
     if (!bar) return;
+    if (MUSIC) return placeMusic(bar);
     const set = css => { if (bar.__krCss !== css) { bar.__krCss = css; bar.style.cssText = 'position:fixed;z-index:2147483647;gap:4px;' + css; } };
     const watch = !!vidId() && !isShorts() && !pseudoFs.video();
     if (watch) html.dataset.krWatch = '1'; else delete html.dataset.krWatch;   // 로고 줄이기(CSS)는 시청 화면에서만
@@ -1205,13 +1243,13 @@
 
   // 진행 막대는 영상 시간이 바뀔 때마다(초당 약 4번) 갱신 — 1초 루프보다 부드럽고 따로 반복하지 않음
   let progRaf = 0;
-  document.addEventListener('timeupdate', e => {
+  if (!MUSIC) document.addEventListener('timeupdate', e => {
     if (progRaf || document.hidden || e.target.tagName !== 'VIDEO') return;
     progRaf = requestAnimationFrame(() => { progRaf = 0; timed(() => progBar(activeVideo(), isAd())); });
   }, true);
 
   let barRaf = 0;   // 스크롤 중에도 버튼이 영상을 바로 따라가도록
-  document.addEventListener('scroll', () => {
+  if (!MUSIC) document.addEventListener('scroll', () => {
     if (!barRaf) barRaf = requestAnimationFrame(() => { barRaf = 0; timed(placeBar); });
   }, { capture: true, passive: true });
 
@@ -1277,8 +1315,18 @@
     else if (id && html.dataset.krPage && sbFor !== id) loadSB(id);
   });
 
+  // YouTube Music: 저절로 뜨는 Premium 권유 창은 화면 전체의 누름을 막으므로 '닫기'를 대신 누름. '계속 들으시겠어요?' 창도 닫고 이어서 재생
+  // (사용자가 직접 연 창은 이름이 달라 건드리지 않음)
+  const musicPopups = v => {
+    const shown = sel => [...document.querySelectorAll(sel)].filter(e => e.getBoundingClientRect().height > 40);
+    const press = (box, re) => { const b = [...box.querySelectorAll('button')].filter(x => x.getBoundingClientRect().height > 8); const k = b.find(x => re.test((x.textContent || '').trim() || x.getAttribute('aria-label') || '')); if (k) k.click(); return !!k; };
+    shown(RULES.musicPromo).forEach(d => press(d, /^(닫기|나중에|아니요|괜찮습니다|사용 안함|Dismiss|Close|No,? thanks|Not now|Maybe later|Skip)/i));
+    shown(RULES.musicStill).forEach(d => { if (press(d, /./) && !resting && v && v.paused) cmd('play', v); });
+  };
+
   // 가벼운 화면 정리는 2초마다
-  every(2000, () => dismissStill(activeVideo()));          // '계속 시청' 창은 화면이 꺼져 있어도 닫아야 함
+  if (MUSIC) every(1000, () => musicPopups(activeVideo()));
+  else every(2000, () => dismissStill(activeVideo()));     // '계속 시청' 창은 화면이 꺼져 있어도 닫아야 함
   look(2000, removeAppMeta);
   look(2000, unstick);
 
@@ -1325,10 +1373,10 @@
       else toast('영상을 받으려면 web-save 파일(새 버전)을 설치하세요');
     }],
     ['kr-set', () => (sleepLabel() ? '🌙 ' + sleepLabel() : '⚙'), () => openSettings()]
-  ];
+  ].filter(([id]) => !MUSIC || id === 'kr-save' || id === 'kr-set');   // 음악: ⬇ ⚙ 두 개만 (속도는 ⚙ 안에, PiP는 영상을 두 손가락으로 톡)
   // ----- 설정 화면 (⚙) -----
   const SET_ITEMS = [
-    ['prune', '광고 일정 미리 빼기', '영상 앞·중간 광고와 Shorts 사이 광고를 없앰. YouTube가 광고 차단 경고를 띄우면 끄세요', true],
+    ['prune', '광고 일정 미리 빼기', (MUSIC ? '노래 앞·중간 광고를 없앰' : '영상 앞·중간 광고와 Shorts 사이 광고를 없앰') + '. YouTube가 광고 차단 경고를 띄우면 끄세요', true],
     ['origAudio', '자동 더빙 끄기', 'AI 더빙 대신 원래 음성으로'],
     ['sb', '스폰서 구간 건너뛰기', '광고·홍보·인트로 등 (SponsorBlock)'],
     ['chanSpeed', '채널별 속도 기억', '속도를 고르면 그 채널에만 적용 (Shorts는 채널과 관계없이 하나로 기억)'],
@@ -1338,7 +1386,7 @@
     ['endCards', '영상 위 추천·정보 카드 숨김', ''],
     ['shortsNormal', 'Shorts를 일반 화면으로 열기', '속도·진행 막대·스폰서 건너뛰기를 Shorts에서도'],
     ['swipeBack', '영상을 아래로 내려 이전 화면으로', 'YouTube 앱처럼 영상을 손가락으로 끌어내리면 보던 목록으로']
-  ];
+  ].filter(([k]) => !MUSIC || /^(prune|sb|rest)$/.test(k));
   // ----- 작동 상태 (⚙ 아래쪽): 보이지 않게 동작하는 기능이 실제로 되고 있는지 표시 -----
   // 문제가 생기면 이 화면 스크린샷 한 장으로 원인을 알 수 있게
   const statusLines = () => {
@@ -1348,24 +1396,24 @@
     L.push([page ? ok : warn, page ? 'YT Page 연결됨 (백그라운드 재생·잠금 화면·명령)' : 'YT Page가 동작하지 않음 — 설치·켜짐 확인']);
     L.push(!SET.prune ? [no, '광고 일정 미리 빼기: 꺼짐'] : st.prune ? [ok, `광고 일정 ${st.prune}건 제거 (마지막 ${ago(st.pruneAt)})`]
       : [ok, '광고 일정 미리 빼기: 대기 중 (아직 제거할 광고 없음)']);
-    L.push(!SET.prune ? [no, 'Shorts 사이 광고 빼기: 꺼짐'] : [ok, `Shorts 사이 광고 ${st.reelAds || 0}개 뺌${reelAdSkips ? ` · ${reelAdSkips}개 넘김` : ''}`]);
+    if (!MUSIC) L.push(!SET.prune ? [no, 'Shorts 사이 광고 빼기: 꺼짐'] : [ok, `Shorts 사이 광고 ${st.reelAds || 0}개 뺌${reelAdSkips ? ` · ${reelAdSkips}개 넘김` : ''}`]);
     L.push([adSkips ? ok : no, `광고 '건너뛰기' 누름: ${adSkips}번 (영상에 붙어 온 광고)`]);
     if (id && !isShorts()) {
       const a = st.audio || '';
-      L.push(!SET.origAudio ? [no, '자동 더빙 끄기: 꺼짐'] : a.startsWith('switched:') ? [ok, `원래 음성으로 바꿈 (${a.slice(9)} → 원래)`]
+      if (!MUSIC) L.push(!SET.origAudio ? [no, '자동 더빙 끄기: 꺼짐'] : a.startsWith('switched:') ? [ok, `원래 음성으로 바꿈 (${a.slice(9)} → 원래)`]
         : a === 'orig' ? [ok, '원래 음성으로 재생 중'] : a === 'single' ? [ok, '음성 하나뿐 (더빙 없음)']
         : a === 'noorig' ? [warn, '여러 음성 중 원래 음성을 찾지 못함'] : [no, '음성 확인 중 (재생 중일 때 확인)']);
       const c = st.cap || '';
-      L.push(!SET.capLang ? [no, '자막 자동 켜기: 꺼짐'] : c.startsWith('on:') ? [ok, `자막 켬: ${c.slice(3)}`]
+      if (!MUSIC) L.push(!SET.capLang ? [no, '자막 자동 켜기: 꺼짐'] : c.startsWith('on:') ? [ok, `자막 켬: ${c.slice(3)}`]
         : c.startsWith('translated:') ? [ok, `자막 자동 번역: ${c.slice(11)} → ${SET.capLang}`] : c === 'none' ? [no, '이 영상엔 자막 없음']
         : c === 'fail' ? [warn, '자막을 켜지 못함'] : [no, '자막 확인 중']);
       L.push(!SET.sb ? [no, '스폰서 건너뛰기: 꺼짐'] : sbFor !== id ? [no, '스폰서 구간 받는 중']
         : sbSegs.length ? [ok, `스폰서 구간 ${sbSegs.length}개 · ${st.skips || 0}번 건너뜀`] : [ok, '이 영상엔 등록된 스폰서 구간 없음']);
-      L.push([ok, `속도 ${speedLabel()} · ${SET.chanSpeed && chanSpeeds[chan()] ? `'${chan().slice(0, 14)}' 채널 기억` : '기본 속도'}`]);
-      L.push([st.ms ? ok : no, st.ms ? '잠금 화면 버튼 연결됨' : '잠금 화면 버튼 연결 대기']);
+      L.push([ok, `속도 ${speedLabel()} · ${MUSIC ? '음악 속도' : SET.chanSpeed && chanSpeeds[chan()] ? `'${chan().slice(0, 14)}' 채널 기억` : '기본 속도'}`]);
+      L.push(MUSIC ? [ok, '잠금 화면 버튼: YouTube Music 것을 그대로 씀'] : [st.ms ? ok : no, st.ms ? '잠금 화면 버튼 연결됨' : '잠금 화면 버튼 연결 대기']);
     }
     // 화면 구조 점검: 이 스크립트가 기대하는 YouTube 화면 요소가 있는지
-    const need = id && !isShorts()
+    const need = MUSIC ? [['재생 화면', RULES.musicPage], ['다음 곡 버튼', RULES.musicNext]] : id && !isShorts()
       ? [['플레이어', RULES.player], ['상단 바', RULES.topbar],
          ['제목 줄', 'yt-video-metadata-view-model, ytm-slim-video-metadata-section-renderer, .slim-video-information-title']]
       : location.pathname === '/' ? [['홈 목록', 'ytm-rich-item-renderer, ytm-video-with-context-renderer']] : [];
@@ -1394,14 +1442,21 @@
     // 취침 타이머
     const sleepBox = h('div', 'display:flex;flex-wrap:wrap;gap:6px;margin-top:6px');
     const paintSleep = () => {
-      sleepBox.replaceChildren(...[['끔', 0], ['15분', 15], ['30분', 30], ['60분', 60], ['이 영상 끝나면', 'end']].map(([t, m]) => {
+      sleepBox.replaceChildren(...[['끔', 0], ['15분', 15], ['30분', 30], ['60분', 60], [MUSIC ? '이 곡 끝나면' : '이 영상 끝나면', 'end']].map(([t, m]) => {
         const on = m === 'end' ? sleepEnd : !sleepEnd && sleepMin === m;
-        return chip(t, on, () => { setSleep(m); paintSleep(); const b = document.getElementById('kr-set'); if (b) b.textContent = BUTTONS.find(x => x[0] === 'kr-set')[1](); });
+        return chip(t, on, () => { setSleep(m); paintSleep(); const b = !MUSIC && document.getElementById('kr-set'); if (b) b.textContent = BUTTONS.find(x => x[0] === 'kr-set')[1](); });
       }));
     };
     paintSleep();
     sheet.appendChild(row(h('div', 'flex:1', h('div', '', '🌙 취침 타이머' + (sleepLabel() ? ` (남은 ${sleepLabel()})` : '')),
       h('div', 'color:#999;font-size:12px;margin-top:2px', '정한 시간이 지나면 멈춤 (화면이 꺼져 있어도)'), sleepBox)));
+    // YouTube Music: 속도 (버튼 줄에 없으므로 여기서)
+    if (MUSIC) {
+      const spBox = h('div', 'display:flex;flex-wrap:wrap;gap:6px;margin-top:6px');
+      const paintSp = () => spBox.replaceChildren(...SPEEDS.map(x => chip(x + 'x', getSpeed() === x, () => { setSpeed(x); resetSpeed(); applySpeed(activeVideo()); paintSp(); })));
+      paintSp();
+      sheet.appendChild(row(h('div', 'flex:1', h('div', '', '속도'), h('div', 'color:#999;font-size:12px;margin-top:2px', 'YouTube Music에만 적용'), spBox)));
+    }
     const reloadBtn = h('button', 'display:none;width:100%;margin-top:10px;padding:11px;border:none;border-radius:10px;background:#0a84ff;color:#fff;font:600 15px -apple-system,sans-serif', '새로고침해서 적용');
     reloadBtn.addEventListener('click', () => location.reload());
     SET_ITEMS.forEach(([k, label, desc, reload]) => {
@@ -1417,7 +1472,7 @@
       });
       sheet.appendChild(row(h('div', 'flex:1', h('div', '', label + (reload ? ' *' : '')), desc ? h('div', 'color:#999;font-size:12px;margin-top:2px', desc) : ''), sw));
       // 스폰서 구간 범주 고르기 (스폰서 줄 바로 아래)
-      if (k === 'sb') {
+      if (k === 'sb' && !MUSIC) {
         const box = h('div', 'display:flex;flex-wrap:wrap;gap:6px;padding:0 0 10px');
         const paintCats = () => box.replaceChildren(...SB_ALL.map(([c, t]) => chip(t, SET.sbCats.includes(c), () => {
           SET.sbCats = SET.sbCats.includes(c) ? SET.sbCats.filter(x => x !== c) : SET.sbCats.concat(c);
@@ -1432,7 +1487,7 @@
     const paintCap = () => capBox.replaceChildren(...[['끔', ''], ['한국어', 'ko'], ['English', 'en']].map(([t, l]) =>
       chip(t, SET.capLang === l, () => { SET.capLang = l; saveSet(); paintCap(); })));
     paintCap();
-    sheet.appendChild(row(h('div', 'flex:1', h('div', '', '자막 자동 켜기'),
+    if (!MUSIC) sheet.appendChild(row(h('div', 'flex:1', h('div', '', '자막 자동 켜기'),
       h('div', 'color:#999;font-size:12px;margin-top:2px', '고른 언어 자막을 켬. 없으면 자동 번역 (다음 영상부터)'), capBox)));
     // 작동 상태 (열려 있는 동안 1초마다 갱신)
     const statBox = h('div', 'margin-top:12px;padding:10px 12px;border-radius:10px;background:#2c2c2e;font:13px/1.55 -apple-system,sans-serif');
@@ -1449,15 +1504,25 @@
     sheet.append(h('div', 'color:#999;font-size:12px;margin-top:8px', '* 표시는 새로고침 후 적용'), reloadBtn, close);
     document.body.appendChild(wrap);
   };
+  const icon = id => {
+    const NS = 'http://www.w3.org/2000/svg', s = document.createElementNS(NS, 'svg'), p = document.createElementNS(NS, 'path');
+    s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('width', '24'); s.setAttribute('height', '24'); s.style.cssText = 'display:block;pointer-events:none';
+    p.setAttribute('fill', 'none'); p.setAttribute('stroke', 'currentColor'); p.setAttribute('stroke-width', '2'); p.setAttribute('stroke-linecap', 'round'); p.setAttribute('stroke-linejoin', 'round');
+    p.setAttribute('d', id === 'kr-save' ? 'M12 4v11M7 11l5 5 5-5M5 20h14' : 'M4 7h9M19 7h1M4 17h1M11 17h9M16 4.5a2.5 2.5 0 1 0 .01 0M8 14.5a2.5 2.5 0 1 0 .01 0');
+    s.append(p);
+    return s;
+  };
   const ensureBar = () => {
     if (!document.body || document.getElementById('kr-bar')) return;
     const bar = h('div', 'position:fixed;z-index:2147483647;display:none;gap:4px;');
     bar.id = 'kr-bar';
     BUTTONS.forEach(([id, label, action]) => {
-      const b = h('button', 'background:rgba(0,0,0,.5);color:#fff;border:none;border-radius:10px;' +
-        'padding:3px 7px;font:600 11px -apple-system,sans-serif;', label());
+      const b = MUSIC ? h('button', 'width:34px;height:34px;padding:5px;border:none;background:none;color:#fff;', icon(id))   // 음악: 화면에 어울리는 흰 아이콘
+        : h('button', 'background:rgba(0,0,0,.5);color:#fff;border:none;border-radius:10px;' +
+          'padding:3px 7px;font:600 11px -apple-system,sans-serif;', label());
       b.id = id;
-      b.addEventListener('click', () => { action(); b.textContent = label(); });
+      if (MUSIC) b.setAttribute('aria-label', id === 'kr-save' ? '받기' : '스크립트 설정');
+      b.addEventListener('click', e => { if (MUSIC) e.stopPropagation(); action(); if (!MUSIC) b.textContent = label(); });
       bar.appendChild(b);
     });
     document.body.appendChild(bar);
@@ -1466,7 +1531,7 @@
   look(1000, () => {
     ensureBar();
     // 버튼 글자 갱신 (PiP 상태, 영상·채널이 바뀌어 달라진 화질·속도)
-    BUTTONS.forEach(([id, label]) => { const b = document.getElementById(id), t = label(); if (b && b.textContent !== t) b.textContent = t; });
+    if (!MUSIC) BUTTONS.forEach(([id, label]) => { const b = document.getElementById(id), t = label(); if (b && b.textContent !== t) b.textContent = t; });
   });
   rescan();   // 스크립트가 시작될 때 이미 있던 화면
 });
