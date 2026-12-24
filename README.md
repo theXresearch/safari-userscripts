@@ -68,7 +68,7 @@ Shortcuts 앱 → + → 이름 "영상 모두 삭제" → Get Contents of Folder
 
 | 항목 | 기본 |
 |---|---|
-| 광고 일정 미리 빼기 (YouTube가 광고 차단 경고를 띄우면 끄기) | 켜짐 |
+| 광고 일정·Shorts 사이 광고 미리 빼기 (YouTube가 광고 차단 경고를 띄우면 끄기) | 켜짐 |
 | 자동 더빙 끄기 (원래 음성) | 켜짐 |
 | 스폰서 구간 건너뛰기 | 켜짐 |
 | 채널별 속도 기억 (속도를 고르면 그 채널에만 적용) | 켜짐 |
@@ -103,14 +103,14 @@ Shortcuts 앱 → + → 이름 "영상 모두 삭제" → Get Contents of Folder
 npm install
 npx playwright install chromium webkit   # webkit = Safari 엔진
 npm run lint
-npm test        # tests/run-all.js — 시험 30개 (가짜 페이지 + 실제 HLS 영상 받기, ffmpeg 필요)
+npm test        # tests/run-all.js — 시험 32개 (가짜 페이지 + 실제 HLS 영상 받기, ffmpeg 필요)
 ```
 
 GitHub에 올리면(push) 자동으로 시험이 돌아갑니다(`.github/workflows/test.yml`).
 
 ### 참고한 공개 자료
 - SponsorBlock k-익명 조회: https://github.com/ajayyy/SponsorBlock/wiki/K-Anonymity
-- 광고 일정 미리 빼기(json-prune 방식): uBlock Origin / AdGuard YouTube 규칙
+- 광고 일정·Shorts 사이 광고 미리 빼기(json-prune 방식): uBlock Origin / AdGuard YouTube 규칙
 - 원래 음성 고정: Greasy Fork "YouTube Original Audio Priority"
 - 곡 정보 읽는 방법(음반사 곡의 설명 형식, 설명란의 '음악' 칸): [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense), [YouTube.js](https://github.com/LuanRT/YouTube.js) (MIT) 참고
 - YouTube 조각 저장 방식: [AcervoTube-userscript](https://github.com/adriel45dev/AcervoTube-userscript), [media-source-extract](https://github.com/Momo707577045/media-source-extract), [ios-safari-youtube-cleanup](https://github.com/YTsnipers/ios-safari-youtube-cleanup) (MIT, 아이폰 플레이어 측정 기록) 참고 (코드는 직접 작성)

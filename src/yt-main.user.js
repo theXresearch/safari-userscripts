@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Main
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.23.8
+// @version      2026.12.23.9
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.user.js
@@ -52,7 +52,7 @@
   const loadJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
 
   // ================= 설정 (⚙ 버튼으로 켜고 끔, yt-page도 같은 값을 읽음) =================
-  const VERSION = '2026.12.23.8';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
+  const VERSION = '2026.12.23.9';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
   const SET = Object.assign({ prune: true, origAudio: true, sb: true, chanSpeed: true, fresh: true, rest: true, tidy: true, endCards: true,
     shortsNormal: false, swipeBack: true, capLang: '', sbCats: SB_ALL.filter(c => c[2]).map(c => c[0]) }, loadJson('krSet', {}));
   const saveSet = () => localStorage.setItem('krSet', JSON.stringify(SET));
@@ -584,6 +584,22 @@
         x.dataset.krHid = '1';
       }
     }
+  };
+
+  // 목록에서 미리 빼지 못한 Shorts 광고 대비 (빼기는 yt-page): 이 편의 화면에 '스폰서' 글자가 따로 붙어 있으면 바로 다음 편으로
+  // ('유료 광고 포함' 같은 일반 Shorts의 안내는 해당하지 않게, 글자가 정확히 같을 때만)
+  const AD_LABEL = /^(스폰서|광고|Sponsored|Ad)(\s*[·•].*)?$/i;
+  let reelAdSkips = 0;
+  const skipReelAd = (v, key) => {
+    const box = document.getElementById('carousel-player-slot') || (v.__krItemKey === key && v.__krItem);   // 지금 보는 편의 글자가 들어 있는 상자
+    if (!SET.prune || !box) return;
+    if (v.__krAdKey !== key) { v.__krAdKey = key; v.__krAdTry = 0; v.__krAdHit = 0; }
+    if (v.__krAdTry++ > 5) return;                         // 글자는 조금 늦게 붙으므로 처음 몇 초만 확인
+    const w = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    let hit = false;
+    for (let n; !hit && (n = w.nextNode());) hit = AD_LABEL.test(n.nodeValue.trim());
+    v.__krAdHit = hit ? v.__krAdHit + 1 : 0;
+    if (v.__krAdHit === 2) { v.__krAdTry = 9; reelAdSkips++; nextShort(); }   // 두 번(1초) 이어서 보일 때만: 앞 편의 글자가 잠깐 남은 것일 수 있음
   };
 
   // ================= 7. 연속 재생 1시간마다 휴식 =================
@@ -1206,6 +1222,7 @@
     if (isShorts() && SET.shortsNormal) return toNormal();   // YouTube가 화면 안에서 Shorts로 옮겨 간 경우
     if (isShorts()) {
       tidyShorts(active, key);
+      skipReelAd(active, key);
       if (active.loop) active.loop = false;
       if (active.__krKey !== key) { active.__krKey = key; active.__krLast = 0; }
       if (isFinite(active.duration) && active.duration > 0) {
@@ -1273,7 +1290,7 @@
   ];
   // ----- 설정 화면 (⚙) -----
   const SET_ITEMS = [
-    ['prune', '광고 일정 미리 빼기', '광고가 아예 예약되지 않게 함. YouTube가 광고 차단 경고를 띄우면 끄세요', true],
+    ['prune', '광고 일정 미리 빼기', '영상 앞·중간 광고와 Shorts 사이 광고를 없앰. YouTube가 광고 차단 경고를 띄우면 끄세요', true],
     ['origAudio', '자동 더빙 끄기', 'AI 더빙 대신 원래 음성으로'],
     ['sb', '스폰서 구간 건너뛰기', '광고·홍보·인트로 등 (SponsorBlock)'],
     ['chanSpeed', '채널별 속도 기억', '속도를 고르면 그 채널에만 적용 (Shorts는 채널과 관계없이 하나로 기억)'],
@@ -1293,6 +1310,7 @@
     L.push([page ? ok : warn, page ? 'YT Page 연결됨 (백그라운드 재생·잠금 화면·명령)' : 'YT Page가 동작하지 않음 — 설치·켜짐 확인']);
     L.push(!SET.prune ? [no, '광고 일정 미리 빼기: 꺼짐'] : st.prune ? [ok, `광고 일정 ${st.prune}건 제거 (마지막 ${ago(st.pruneAt)})`]
       : [ok, '광고 일정 미리 빼기: 대기 중 (아직 제거할 광고 없음)']);
+    L.push(!SET.prune ? [no, 'Shorts 사이 광고 빼기: 꺼짐'] : [ok, `Shorts 사이 광고 ${st.reelAds || 0}개 뺌${reelAdSkips ? ` · ${reelAdSkips}개 넘김` : ''}`]);
     L.push([adSkips ? ok : no, `광고 '건너뛰기' 누름: ${adSkips}번 (영상에 붙어 온 광고)`]);
     if (id && !isShorts()) {
       const a = st.audio || '';

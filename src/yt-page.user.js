@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Page
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.23.8
+// @version      2026.12.23.9
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-page.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-page.user.js
@@ -37,28 +37,37 @@
 
   // (document-start 순간에는 <html>이 아직 없을 수 있어 그때그때 찾음)
   const root = () => document.documentElement;
-  const VERSION = '2026.12.23.8';
+  const VERSION = '2026.12.23.9';
 
   // ================= 1-2. 광고 미리 빼기 (uBlock·AdGuard의 json-prune 방식) =================
   // YouTube가 영상 정보와 함께 보내는 '광고 일정'(adPlacements·playerAds·adSlots)을 플레이어가 읽기 전에 지움
-  // → 광고가 아예 예약되지 않음. 영상 자체에 붙여 보내는 광고(SSAP)는 못 빼므로 yt-main의 '건너뛰기'가 계속 대비.
+  // → 광고가 아예 예약되지 않음. (Shorts 사이 광고는 아래 isReelAd) 영상 자체에 붙여 보내는 광고(SSAP)는 못 빼므로 yt-main의 '건너뛰기'가 계속 대비.
   // 끄기: ⚙ 설정 → '광고 일정 미리 빼기' (YouTube가 광고 차단 경고를 띄우면 끄면 됨)
   const AD_KEYS = ['adPlacements', 'playerAds', 'adSlots', 'adBreakHeartbeatParams'];
   // 설정(yt-main의 ⚙): localStorage krSet = { prune, origAudio, capLang, ... }
   const settings = () => { try { return JSON.parse(localStorage.getItem('krSet')) || {}; } catch (e) { return {}; } };
   const setting = k => settings()[k] !== false;                 // 켜고 끄는 항목 (기본 켜짐)
   // 작동 상태 (yt-main ⚙ 아래 '작동 상태'에 표시): <html data-kr-stat>
-  const st = { prune: 0, pruneAt: 0, ms: false, vid: '', audio: '', skips: 0, cap: '' };
+  const st = { prune: 0, pruneAt: 0, ms: false, vid: '', audio: '', skips: 0, cap: '', reelAds: 0 };
   const pruneOn = setting('prune') && (() => { try { return localStorage.getItem('krPrune') !== 'off'; } catch (e) { return true; } })();
+  // Shorts 사이에 끼우는 광고: 다음에 볼 Shorts 목록(entries) 안에 '광고' 표시(adClientParams.isAd)를 달고 섞여 옴 → 목록에서 뺌
+  const isReelAd = e => { const r = e && e.command && e.command.reelWatchEndpoint; return !!(r && r.adClientParams && r.adClientParams.isAd); };
+  // 미리 받아 두는 영상 정보(손가락을 대는 순간 받음)도 같은 모양
+  const prefetched = o => { const w = o.endpoint && o.endpoint.watchEndpoint; return w && w.unserializedPrefetchData && w.unserializedPrefetchData.playerResponse; };
   const prune = o => {
     if (!o || typeof o !== 'object') return o;
-    [o, o.playerResponse, o.response && o.response.playerResponse].forEach(t => {
+    if (Array.isArray(o)) { o.forEach(prune); return o; }   // 여러 응답이 묶여 오는 경우
+    [o, o.playerResponse, o.response && o.response.playerResponse, prefetched(o)].forEach(t => {
       if (!t || typeof t !== 'object') return;
       let hit = false;
       AD_KEYS.forEach(k => { if (k in t) { delete t[k]; hit = true; } });
       if (hit) { st.prune++; st.pruneAt = Date.now(); }
     });
-    if (Array.isArray(o)) o.forEach(prune);   // 여러 응답이 묶여 오는 경우
+    [o, o.reelWatchSequenceResponse].forEach(t => {
+      if (!t || !Array.isArray(t.entries)) return;
+      const keep = t.entries.filter(e => !isReelAd(e)), n = t.entries.length - keep.length;
+      if (n) { t.entries = keep; st.reelAds += n; }
+    });
     return o;
   };
   if (pruneOn) {
@@ -68,7 +77,8 @@
       Object.defineProperty(window, 'ytInitialPlayerResponse', { configurable: true, get: () => initialPR, set: v => { initialPR = prune(v); } });
     } catch (e) {}
     // ② 이후 영상 정보: 글자를 해석하는 순간(JSON.parse)과 응답을 읽는 순간(Response.json)에 지움
-    const looksLikePlayer = o => o && typeof o === 'object' && (('adPlacements' in o) || ('playerAds' in o) || ('adSlots' in o) || o.playerResponse);
+    const looksLikePlayer = o => o && typeof o === 'object' && (Array.isArray(o) ? o.length < 20 && o.some(x => x && x.playerResponse) :
+      ('adPlacements' in o) || ('playerAds' in o) || ('adSlots' in o) || o.playerResponse || o.entries || o.reelWatchSequenceResponse || o.endpoint);
     const origParse = JSON.parse;
     JSON.parse = function (...a) { const o = origParse.apply(this, a); return looksLikePlayer(o) ? prune(o) : o; };
     if (typeof Response === 'function') {
