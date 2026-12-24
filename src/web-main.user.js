@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Main
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.23.9
+// @version      2026.12.24.1
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-main.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-main.user.js
@@ -267,12 +267,13 @@
   // Userscripts 앱(1.8.4부터)이 자동 업데이트 확인을 꺼 두어, 새 버전이 저절로 알려지지 않음 →
   // ⚙를 열 때 GitHub의 최신 버전과 이 폰에서 동작 중인 버전을 직접 비교. 다르거나 동작하지 않는 스크립트는 설치 버튼
   const REPO = 'https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/';
+  const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number), i = x.findIndex((n, k) => n !== (y[k] || 0)); return i >= 0 && x[i] > (y[i] || 0); };   // 자리마다 숫자로 비교 (.10 > .9)
   const updateBox = (el, items) => {   // items: [[이름, 동작 중인 버전 ('' = 동작 안 함)]]
     const BOX = 'margin-top:10px;padding:10px 12px;border-radius:10px;background:#2c2c2e;font:13px/1.55 -apple-system,sans-serif';
     const box = el('div', BOX, el('div', 'font-weight:700', '업데이트 확인 중…'));
     Promise.all(items.map(([n]) => fetch(REPO + n + '.meta.js', { cache: 'no-store' }).then(r => r.text())
       .then(t => (/@version\s+(\S+)/.exec(t) || [])[1] || '').catch(() => ''))).then(latest => {
-      const rows = items.map(([n, have], i) => ({ n, have, want: latest[i], old: !!latest[i] && (!have || latest[i] > have) }));   // 버전은 날짜 순 글자라 크기 비교 가능
+      const rows = items.map(([n, have], i) => ({ n, have, want: latest[i], old: !!latest[i] && (!have || newer(latest[i], have)) }));
       const old = rows.filter(r => r.old);
       const kids = [el('div', 'font-weight:700;margin-bottom:4px', !latest.some(Boolean) ? '업데이트 확인 실패 (인터넷 연결 확인)'
         : old.length ? `⚠ 업데이트 필요 ${old.length}개 — 아래 버튼을 눌러 설치` : '✓ 모두 최신 버전')];
@@ -297,7 +298,7 @@
   const NO_DARK = [];
 
   // ================= 설정 (영상 버튼 줄·🚫 줄의 ⚙, 모든 사이트 공통) =================
-  const VERSION = '2026.12.23.9';
+  const VERSION = '2026.12.24.1';
   const SET = { dark: true, copyFix: true, autoFs: true, pauseHidden: true };
   const SET_ITEMS = [
     ['dark', '다크 모드', 'iPhone이 다크 모드일 때 밝은 사이트를 어둡게'],

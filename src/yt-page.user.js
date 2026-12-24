@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Page
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.23.9
+// @version      2026.12.24.1
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-page.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-page.user.js
@@ -37,7 +37,7 @@
 
   // (document-start 순간에는 <html>이 아직 없을 수 있어 그때그때 찾음)
   const root = () => document.documentElement;
-  const VERSION = '2026.12.23.9';
+  const VERSION = '2026.12.24.1';
 
   // ================= 1-2. 광고 미리 빼기 (uBlock·AdGuard의 json-prune 방식) =================
   // YouTube가 영상 정보와 함께 보내는 '광고 일정'(adPlacements·playerAds·adSlots)을 플레이어가 읽기 전에 지움
@@ -110,7 +110,8 @@
   })();
   const capture = S => {
     const state = { id: S.id, st: 'wait', p: 0, bytes: 0, q: 0, dur: 0, tap: false, msg: '' };
-    const over = () => /done|err|url/.test(state.st);
+    let off = false;                                       // 받기를 마치고 보통 화면으로 돌아감 → 끼어들기를 모두 멈춤
+    const over = () => off || /done|err|url/.test(state.st);
     const report = o => { Object.assign(state, o); if (root()) root().dataset.krCap = JSON.stringify(state); };
     const seen = { sb: 0, frag: 0, bad: 0, webm: 0 };      // 안 될 때 원인을 알 수 있게 (오류 글 끝에 붙임)
     const fail = msg => {
@@ -270,7 +271,7 @@
 
     // ----- Safari에 끼어들기: 조각을 넘기는 곳, 그리고 MP4에 담을 수 있는 형식(H.264·AAC)만 재생할 수 있다고 알림 -----
     const Ms = [window.MediaSource, window.ManagedMediaSource].filter(Boolean), owners = new Set();
-    const no = t => /webm|vp0?[89]|opus|av01|ac-3|ec-3|hev1|hvc1|dvh/i.test(String(t || ''));
+    const no = t => !off && /webm|vp0?[89]|opus|av01|ac-3|ec-3|hev1|hvc1|dvh/i.test(String(t || ''));
     Ms.forEach(M => {
       const ok = M.isTypeSupported;
       try { M.isTypeSupported = t => !no(t) && ok.call(M, t); } catch (e) {}
@@ -293,7 +294,7 @@
 
     // ----- 진행 -----
     const born = Date.now();
-    let ready = false, D = 0, qSet = false, voiceSet = false, rounds = 0, lastMove = Date.now(), lastNew = Date.now(), lastHop = 0, lastCount = -1, nudged = 0, awayAt = 0, lastSec = 0, tailAt = 0;
+    let ready = false, D = 0, qSet = false, voiceSet = false, rounds = 0, lastMove = Date.now(), lastNew = Date.now(), lastHop = 0, lastCount = -1, nudged = 0, awayAt = 0, lastSec = 0, tailAt = 0, blockedAt = 0, lastTry = 0;
     const gap = (from, tail = 1300) => {                   // 영상·소리 중 하나라도 비어 있는 첫 자리
       const m = [S.audio ? null : missing(main('v'), from, D, tail), missing(main('a'), from, D, tail)].filter(x => x !== null);
       return m.length ? Math.min(...m) : null;
@@ -346,10 +347,13 @@
       const t = v.currentTime;
       if (t > D - 1.2 && !v.paused) p.pauseVideo();        // 끝까지 재생하면 다음 영상으로 넘어가 버림 → 끝 앞에서 멈춰 둠
       else if (v.paused && t < D - 1.5 && now - lastHop > 300) {
-        if (!src && p.playVideo) p.playVideo();            // 아직 불러오지 않은 상태
+        if (!src && p.playVideo && now - lastTry > 3000) { lastTry = now; p.playVideo(); }   // 아직 불러오지 않은 상태
         if (!src && now - born > 7000 && !state.tap && !seen.sb) report({ tap: true });
-        const r = src && v.play();
-        if (r) r.then(() => { if (state.tap) report({ tap: false }); }, e => { if (e.name === 'NotAllowedError') report({ tap: true }); });
+        // iPhone이 자동 재생을 막아도(저전력 모드) 플레이어는 멈춘 채로 조각을 받음 → 그대로 진행하고,
+        // 8초 동안 새 조각이 하나도 오지 않을 때만 '시작' 버튼을 보여 줌
+        if (state.tap === false && now - blockedAt > 8000 && now - lastNew > 8000 && blockedAt) report({ tap: true });
+        const r = src && (!blockedAt || now - lastTry > 3000) && v.play();
+        if (r) { lastTry = now; r.then(() => { blockedAt = 0; if (state.tap) report({ tap: false }); }, e => { if (e.name === 'NotAllowedError') blockedAt = blockedAt || now; }); }
       }
       // 화질 고정 (한 번), 원래 음성 고르기 (한 번)
       const lv = p.getAvailableQualityLevels ? p.getAvailableQualityLevels().filter(q => q !== 'auto') : [];
@@ -373,7 +377,7 @@
       const sec = Math.floor(now / 400);
       if (sec !== lastSec) { lastSec = sec; report({ st: 'rec', p: pr1, q: V ? V.h : 0 }); }
       const count = seen.frag;
-      if (count !== lastCount) { lastCount = count; lastMove = lastNew = now; nudged = 0; }
+      if (count !== lastCount) { lastCount = count; lastMove = lastNew = now; nudged = 0; if (state.tap) report({ tap: false }); }
       const hole = gap(0);
       if (hole === null) {                                 // 빈 곳 없음. 맨 끝 1초 남짓만 덜 왔으면 끝 가까이로 가서 잠깐 더 기다려 봄
         if (gap(0, 150) === null) return finish(V, A);
@@ -403,13 +407,24 @@
         if (nudged % 2) { lastHop = now + 1000; p.seekTo(Math.max(0, next - 1), true); } else load(next);
       }
     };
-    setInterval(() => { try { step(); } catch (e) { seen.err = e.message; if (Date.now() - lastMove > 60000) fail('받는 중 오류: ' + e.message); } }, 200);
+    const beat = setInterval(() => { try { step(); } catch (e) { seen.err = e.message; if (Date.now() - lastMove > 60000) fail('받는 중 오류: ' + e.message); } }, 200);
     // 화면을 누른 순간: iPhone이 자동 재생을 막은 경우(저전력 모드 등) 시작시킴 · 멈춤 명령
     document.addEventListener('kr-cap-cmd', () => {
       const c = root().dataset.krCapCmd, v = document.querySelector('#movie_player video');
       if (c === 'play' && v) { v.muted = true; try { player().playVideo(); } catch (e) {} const r = v.play(); if (r) r.then(() => report({ tap: false }), () => {}); }
       if (c === 'stop' && !over()) { report({ st: 'err', msg: '멈춤' }); try { player().pauseVideo(); } catch (e) {} }
     });
+    // 보통 화면으로: 보던 자리·평소 화질·소리로 되돌리고 멈춰 둠
+    return () => {
+      off = true; clearInterval(beat);
+      delete root().dataset.krCap;
+      try {
+        const p = player(), want = localStorage.getItem('krQuality') || 'small', lv = p.getAvailableQualityLevels() || [];
+        if (want !== 'auto' && lv.length) { const q = pickQuality(want, lv); p.setPlaybackQualityRange(q, q); }
+        p.seekTo(S.at || 0, true); p.pauseVideo();
+        if (p.unMute) p.unMute();
+      } catch (e) {}
+    };
   };
 
   // ================= 2. 화질 고르기 =================
@@ -429,7 +444,9 @@
   // 재생 시작 직후 화질을 바꾸지 않으므로 자동재생이 끊기지 않음. (재생 중 바꾸면 iOS가 재생을 멈춤)
   const markReady = () => { if (root()) { root().dataset.krPage = '1'; root().dataset.krVerPage = VERSION; } else setTimeout(markReady, 10); };   // yt-main에게 '이 스크립트 동작 중'임을 알림
   markReady();
-  if (SAVE) return capture(SAVE);   // 받기 전용 화면: 아래 시청 기능은 쓰지 않음
+  // 받기 전용 화면에서는 아래 시청 기능(watching)을 쓰지 않다가, 받기가 끝나면 새로고침 없이 그 자리에서 보통 화면으로 돌아옴
+  // (페이지를 옮기지 않아야 Safari가 아직 저장 중인 파일이 끊기지 않음)
+  const watching = () => {
   document.addEventListener('kr-cmd', () => {
     const p = player(), v = document.querySelector('video');
     try {
@@ -650,4 +667,6 @@
       if (root().dataset.krStat !== stat) root().dataset.krStat = stat;
     } catch (e) {}
   }, 500);
+  };
+  if (SAVE) { const end = capture(SAVE); document.addEventListener('kr-save-end', () => { end(); watching(); }, { once: true }); } else watching();
 })();

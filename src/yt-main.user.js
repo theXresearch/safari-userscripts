@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Main
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.23.9
+// @version      2026.12.24.1
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.user.js
@@ -14,7 +14,7 @@
   // 그 상태에서 <html>에 접근하면 스크립트 전체가 멈추므로, <html>이 생긴 순간 실행
   if (document.documentElement) return main();
   new MutationObserver((m, o) => { if (document.documentElement) { o.disconnect(); main(); } }).observe(document, { childList: true });
-})(function () {
+})(function run() {
   'use strict';
   if (window.top !== window.self) return;   // 다른 사이트에 삽입된 YouTube(iframe)에서는 실행 안 함 (주소 이동으로 깨지지 않게)
   // 원칙: YouTube 재생에 끼어들지 않음. 플레이어는 '사용자가 누른 순간'과 '꼭 필요한 한 번'만 건드림.
@@ -29,10 +29,10 @@
     return;
   }
 
-  // 받기 전용 화면 (web-save가 연 것): 시청 기능은 모두 쓰지 않음
+  // 받기 전용 화면 (web-save가 연 것): 시청 기능은 모두 쓰지 않음. 받기가 끝나면 그 자리에서 시작
   try {
     const s = JSON.parse(sessionStorage.getItem('krSave'));
-    if (s && location.pathname === '/watch' && new URLSearchParams(location.search).get('v') === s.vid) return;
+    if (s && location.pathname === '/watch' && new URLSearchParams(location.search).get('v') === s.vid) return document.addEventListener('kr-save-end', () => run(), { once: true });
   } catch (e) {}
 
   // ================= 설정 =================
@@ -52,7 +52,7 @@
   const loadJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
 
   // ================= 설정 (⚙ 버튼으로 켜고 끔, yt-page도 같은 값을 읽음) =================
-  const VERSION = '2026.12.23.9';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
+  const VERSION = '2026.12.24.1';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
   const SET = Object.assign({ prune: true, origAudio: true, sb: true, chanSpeed: true, fresh: true, rest: true, tidy: true, endCards: true,
     shortsNormal: false, swipeBack: true, capLang: '', sbCats: SB_ALL.filter(c => c[2]).map(c => c[0]) }, loadJson('krSet', {}));
   const saveSet = () => localStorage.setItem('krSet', JSON.stringify(SET));
@@ -366,12 +366,13 @@
   // Userscripts 앱(1.8.4부터)이 자동 업데이트 확인을 꺼 두어, 새 버전이 저절로 알려지지 않음 →
   // ⚙를 열 때 GitHub의 최신 버전과 이 폰에서 동작 중인 버전을 직접 비교. 다르거나 동작하지 않는 스크립트는 설치 버튼
   const REPO = 'https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/';
+  const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number), i = x.findIndex((n, k) => n !== (y[k] || 0)); return i >= 0 && x[i] > (y[i] || 0); };   // 자리마다 숫자로 비교 (.10 > .9)
   const updateBox = (el, items) => {   // items: [[이름, 동작 중인 버전 ('' = 동작 안 함)]]
     const BOX = 'margin-top:10px;padding:10px 12px;border-radius:10px;background:#2c2c2e;font:13px/1.55 -apple-system,sans-serif';
     const box = el('div', BOX, el('div', 'font-weight:700', '업데이트 확인 중…'));
     Promise.all(items.map(([n]) => fetch(REPO + n + '.meta.js', { cache: 'no-store' }).then(r => r.text())
       .then(t => (/@version\s+(\S+)/.exec(t) || [])[1] || '').catch(() => ''))).then(latest => {
-      const rows = items.map(([n, have], i) => ({ n, have, want: latest[i], old: !!latest[i] && (!have || latest[i] > have) }));   // 버전은 날짜 순 글자라 크기 비교 가능
+      const rows = items.map(([n, have], i) => ({ n, have, want: latest[i], old: !!latest[i] && (!have || newer(latest[i], have)) }));
       const old = rows.filter(r => r.old);
       const kids = [el('div', 'font-weight:700;margin-bottom:4px', !latest.some(Boolean) ? '업데이트 확인 실패 (인터넷 연결 확인)'
         : old.length ? `⚠ 업데이트 필요 ${old.length}개 — 아래 버튼을 눌러 설치` : '✓ 모두 최신 버전')];
@@ -1161,7 +1162,11 @@
     const hr = head && head.getBoundingClientRect(), lr = logo && logo.getBoundingClientRect();
     if (hr && hr.height > 20 && hr.bottom > 0) {
       const top = Math.round(hr.top + (hr.height - 22) / 2), left = Math.round((lr && lr.width ? lr.right : hr.left) + 8);
-      set(`display:flex;top:${top}px;left:${left}px;`);
+      // 화면이 좁거나(글자 크게 보기) 버튼이 많으면 검색 아이콘과 겹치지 않게 그만큼 줄임
+      const edge = [...head.querySelectorAll('button, a, [role="button"]')].map(e => e.getBoundingClientRect()).filter(r => r.width > 8 && r.left > left + 30).reduce((m, r) => Math.min(m, r.left), innerWidth);
+      if (bar.style.display === 'none') bar.style.display = 'flex';      // 숨겨져 있으면 폭을 잴 수 없음
+      const k = Math.min(1, (edge - left - 6) / (bar.offsetWidth || 1));
+      set(`display:flex;top:${top}px;left:${left}px;${k < 0.99 && k > 0.3 ? `transform-origin:0 50%;transform:scale(${k.toFixed(2)});` : ''}`);
     } else set('display:flex;top:calc(8px + env(safe-area-inset-top));right:6px;');   // 상단 바를 못 찾으면 화면 오른쪽 위
   };
 

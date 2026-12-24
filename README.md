@@ -43,7 +43,7 @@ Userscripts 확장 프로그램이 주기적으로 새 버전을 확인하고, �
 
 **영상 받기 (⬇)**
 
-- **YouTube**: 시청 화면·Shorts의 버튼 줄에서 ⬇ → 화질(또는 소리만) 선택 → 같은 탭이 '받기 전용 화면'으로 바뀌어 소리 없이 빠르게 넘기며 받음 → `📷 사진 앱에 저장` → `비디오 저장`. 중간에 닫혀도 그 영상에서 ⬇를 다시 누르면 이어받습니다.
+- **YouTube**: 시청 화면·Shorts의 버튼 줄에서 ⬇ → 화질 선택, 두 번 누르면 끝. 같은 탭에서 받아 MP4로 만들고 파일 앱(Downloads)에 저장한 뒤 저절로 보던 화면으로 돌아옵니다 (보관 장소를 '사진 앱'으로 두면 `📷 사진 앱에 저장`을 한 번 더 누름). 중간에 닫혀도 그 영상에서 ⬇를 다시 누르면 이어받고, 파일이 안 보이면 ⬇ → `받아 둔 … 다시 저장`.
 - **YouTube 음악**: ⬇ → `🎵 음악으로 받기` → m4a 한 곡으로 받아 파일 앱(Downloads)에 자동 저장. 곡 제목·가수·앨범·연도·표지 그림이 파일 안에 들어가 음악 앱에서 바로 정리됩니다. YouTube Music(music.youtube.com)에서도 됩니다.
 
 일반 사이트:
@@ -103,7 +103,7 @@ Shortcuts 앱 → + → 이름 "영상 모두 삭제" → Get Contents of Folder
 npm install
 npx playwright install chromium webkit   # webkit = Safari 엔진
 npm run lint
-npm test        # tests/run-all.js — 시험 32개 (가짜 페이지 + 실제 HLS 영상 받기, ffmpeg 필요)
+npm test        # tests/run-all.js — 시험 33개 (가짜 페이지 + 실제 HLS 영상 받기, ffmpeg 필요)
 ```
 
 GitHub에 올리면(push) 자동으로 시험이 돌아갑니다(`.github/workflows/test.yml`).

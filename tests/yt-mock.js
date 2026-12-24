@@ -60,11 +60,11 @@ window.__mock = function (O) {
     streamingData: { adaptiveFormats: [['1080p', 4e6], ['720p60', 1.5e6], ['360p', 3e5]].map(([l, b]) => ({ qualityLabel: l, mimeType: 'video/mp4; codecs="avc1.640028"', contentLength: String(b * O.dur / 8) })).concat({ qualityLabel: '2160p', mimeType: 'video/webm; codecs="vp9"', contentLength: '9' }, { mimeType: 'audio/mp4; codecs="mp4a.40.2"', contentLength: String(16000 * O.dur) }) } });
   Object.assign(pl, { getPlayerResponse: pr, getVideoData: () => ({ video_id: cur, title: O.title, author: O.author || '채널' }), getCurrentTime: () => el.currentTime, getDuration: () => (ad ? 6 : O.dur),
     getAvailableQualityLevels: () => (O.short ? ['hd1080'] : ['hd1080', 'hd720', 'medium', 'auto']), getPlaybackQuality: () => q, isMuted: () => el.muted, mute: () => { el.muted = true; }, unMute: () => { el.muted = false; },
-    setPlaybackQualityRange: x => { log.sets.push(x); pinned = true; setTimeout(() => { if (LV[x]) q = x; }, 400); }, seekTo: t => { log.seeks++; el.currentTime = t; }, playVideo: () => el.play(), pauseVideo: () => el.pause(),
+    setPlaybackQualityRange: x => { log.sets.push(x); pinned = true; setTimeout(() => { if (LV[x]) q = x; }, 400); }, seekTo: t => { log.seeks++; el.currentTime = t; }, playVideo: () => { el.play().catch(() => {}); }, pauseVideo: () => el.pause(),
     loadVideoById: o => { log.reloads = (log.reloads || 0) + 1; cur = o.videoId; start(o.startSeconds || 0); el.play().catch(() => {}); },
     getAvailableAudioTracks: () => (O.dub ? [{ id: 'ko.dub' }, { id: 'en.orig', isOriginalTrack: true }] : [track]), getAudioTrack: () => track, setAudioTrack: t => { track = t; log.sets.push('audio ' + t.id); } });
   setTimeout(() => { if (!pinned && !O.short) q = 'hd720'; }, 6000);
   if (O.hls) { pl.play = 0; el.src = O.hls; return; }        // 조각 대신 재생 목록 주소로 재생하는 기기
-  if (O.block) { const pv = el.play; let ok = false; document.addEventListener('click', () => { ok = true; }, true); el.play = function () { return ok ? pv.call(el) : Promise.reject(new DOMException('x', 'NotAllowedError')); }; }   // 저전력 모드: 누르기 전에는 재생 거절
-  if (!O.bad && !O.live) { start(ad ? 0 : O.resume || 0); el.play().catch(() => {}); }
+  if (O.block) { const pv = el.play; let ok = false; document.addEventListener('click', () => { ok = true; if (O.block === 'strict' && !log.loads) start(0); }, true); el.play = function () { return ok ? pv.call(el) : Promise.reject(new DOMException('x', 'NotAllowedError')); }; }   // 저전력 모드: 누르기 전에는 재생 거절
+  if (!O.bad && !O.live && O.block !== 'strict') { start(ad ? 0 : O.resume || 0); el.play().catch(() => {}); }
 };

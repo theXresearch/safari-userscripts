@@ -287,9 +287,9 @@ const serve = (route, file, req, cors, range = true) => {
   const barText = await p.evaluate(() => (document.getElementById('kw-savedone') || {}).innerText || '');
   await p.evaluate(() => [...document.querySelectorAll('#kw-savedone button')].find(b => /사진 앱에 저장/.test(b.textContent)).click());
   await p.waitForTimeout(1000);
-  await p.evaluate(() => [...document.querySelectorAll('#kw-savedone button')].find(b => /저장됨/.test(b.textContent)).click());   // 사진 앱에 들어갔다고 확인해야 지움
-  await p.waitForTimeout(1500);
-  console.log('P photos bar:', bar, /사진 앱에 저장/.test(barText), '| shared:', await p.evaluate(() => window.__shared), '| jobs left:', await jobsLeft());
+  const asked = await p.evaluate(() => !!document.getElementById('kw-savedone'));   // 저장한 뒤에는 더 묻지 않고, 임시 파일은 저절로 지워짐
+  for (let i = 0; i < 40 && (await jobsLeft()); i++) await p.waitForTimeout(500);
+  console.log('P photos bar:', bar, /사진 앱에 저장/.test(barText), '| shared:', await p.evaluate(() => window.__shared), '| asked again:', asked, '| jobs left:', await jobsLeft());
   console.log('errors:', JSON.stringify(errors));
   await ctx.close(); if (b) await b.close();
 })();

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Page
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.23.9
+// @version      2026.12.24.1
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-page.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-page.user.js
@@ -188,7 +188,7 @@
   }, 2000);
 
   if (window.top !== window.self) return;   // 아래는 바깥 페이지에서만
-  const VERSION = '2026.12.23.9';
+  const VERSION = '2026.12.24.1';
   const markReady = () => { if (document.documentElement) { document.documentElement.dataset.kwPage = shield ? 'on' : 'off'; document.documentElement.dataset.kwVerPage = VERSION; } else setTimeout(markReady, 10); };
   markReady();   // web-main에게 '동작 중'과 실드 상태를 알림
 

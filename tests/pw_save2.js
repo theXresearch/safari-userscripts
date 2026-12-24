@@ -59,11 +59,11 @@ const probe = f => {
   console.log('died twice while merging:', await finish('twice')); await reset();
   // ⑤ 망가진 조각(안내 페이지·잘린 파일)은 "완료"로 저장하지 않음
   gate = u => (/h264\/i[3-9]\.ts/.test(u.pathname) ? { status: 200, body: '<html>blocked</html>' } : null); await load('https://cdn.test/h264/i.m3u8'); await pick(); console.log('html instead of video:', (await finish('html')).slice(0, 40)); await reset();
-  // ⑥ 사진 앱: 공유 뒤에도 확인 전에는 지우지 않음
+  // ⑥ 사진 앱: 공유를 취소하면 그대로 남고, 저장하면 더 묻지 않음 (임시 파일은 10분 뒤 자동 삭제)
   await p.evaluate(() => localStorage.setItem('gm:saveSet', JSON.stringify('{"saveTo":"photos"}'))); await load('https://cdn.test/h264/i.m3u8');
-  await p.evaluate(() => { navigator.canShare = () => true; navigator.share = async d => { window.__f = d.files[0].type + ' ' + (d.files[0].size > 5e5); }; }); await pick();
+  await p.evaluate(() => { navigator.canShare = () => true; navigator.share = async d => { if (!window.__f) { window.__f = 'x'; throw new DOMException('c', 'AbortError'); } window.__f = d.files[0].type + ' ' + (d.files[0].size > 5e5); }; }); await pick();
   await p.waitForSelector('#kw-savedone', { timeout: 20000 }); const tapBar = t => p.evaluate(t => [...document.querySelectorAll('#kw-savedone button')].find(x => x.textContent.includes(t)).click(), t);
-  await tapBar('사진 앱에 저장'); await p.waitForTimeout(500); const kept = (await idb('jobs', 'count')); await p.waitForTimeout(200); await tapBar('저장됨'); await p.waitForTimeout(600);
-  console.log('photos: shared', await p.evaluate(() => window.__f), '| kept until confirmed:', kept, '| after confirm:', await idb('jobs', 'count'), await idb('parts', 'count'));
+  await tapBar('사진 앱에 저장'); await p.waitForTimeout(500); const kept = !!(await p.$('#kw-savedone')); await tapBar('사진 앱에 저장'); await p.waitForTimeout(700);
+  console.log('photos: shared', await p.evaluate(() => window.__f), '| after cancel still there:', kept, '| after save asks again:', !!(await p.$('#kw-savedone')), '| file kept for now:', await idb('jobs', 'count'));
   console.log('errors:', JSON.stringify(errs)); await b.close();
 })();
