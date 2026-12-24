@@ -46,7 +46,7 @@ const probe = (f, v, a) => {
     let o = '';
     if (dl[0]) { const f = path.join(OUT, `yt-${name}-${label.replace(/\W/g, '')}${path.extname(dl[0].suggestedFilename())}`); await dl[0].saveAs(f); o = `"${dl[0].suggestedFilename()}" ${probe(f, v, a)}`; }
     const L = await p.evaluate(() => window.__log || {}).catch(() => ({}));
-    console.log(`${label}: ${j.s} ${o}${j.w ? ' ⚠' + j.w : ''}${j.e ? ' ' + j.e : ''} | 남은 조각 ${j.y}\n    (${j.sec}초, 거절 ${L.quota}, 다시 시작 ${L.reloads || 0}, 이동 ${L.seeks}${L.vp9 ? ', VP9 보임' : ''}${L.next ? ', 다음 영상으로 넘어감' : ''}${L.err ? ', ' + L.err : ''})`);
+    console.log(`${label}: ${j.s} ${o}${j.w ? ' ⚠' + j.w : ''}${j.e ? ' ' + j.e : ''}${/^blob:/.test(p.url()) ? ' ‼ 저장하지 않고 영상 페이지로 넘어가 버림' : ''} | 남은 조각 ${j.y}\n    (${j.sec}초, 거절 ${L.quota}, 다시 시작 ${L.reloads || 0}, 이동 ${L.seeks}${L.vp9 ? ', VP9 보임' : ''}${L.next ? ', 다음 영상으로 넘어감' : ''}${L.err ? ', ' + L.err : ''})`);
   };
   const only = process.env.ONLY, T = async (n, f) => { if (!only || new RegExp(only).test(n)) await f(n); };
 
@@ -94,6 +94,20 @@ const probe = (f, v, a) => {
   await T('hls address', async n => { await open({ hls: 'https://m.youtube.com/hls/sep/master.m3u8', dur: 20 }); await pick('360p'); await done(n, await wait(), '', 'orig.mp4'); });
   await T('not allowed', async n => { await open({ bad: '로그인하여 봇이 아님을 확인하세요.' }); await pick('720p'); await done(n, await wait(30)); });
   await T('live', async () => { await open({ live: true }); console.log('live:', await pick('x')); });
+  // 저장하는 순간 페이지가 넘어가 버린 경우: 받은 영상이 남아 있고, 돌아오면 공유 화면으로 직접 저장할 수 있어야 함
+  const edit = o => p.evaluate(o => new Promise(res => { const q = indexedDB.open('kw-save'); q.onsuccess = () => { const t = q.result.transaction('jobs', 'readwrite'), s = t.objectStore('jobs'); s.getAll().onsuccess = e => e.target.result.forEach(j => { s.put(Object.assign(j, o)); if (o.mark) sessionStorage.setItem('kwSaving', j.id); }); t.oncomplete = () => { q.result.close(); res(); }; }; }), o);
+  await T('save failed', async () => {
+    await p.addInitScript(() => { navigator.canShare = () => true; navigator.share = async d => { window.__shared = d.files[0].name + ':' + d.files[0].type; }; });
+    await open({ short: true, dur: 12, vid: 'SHORTSID001' }, '/shorts/SHORTSID001'); await pick('1080p'); await wait(); await p.waitForTimeout(500);
+    await edit({ mark: 1 }); dl = []; await p.reload(); await p.waitForSelector('#kw-savedone', { timeout: 20000 });
+    const bar = await p.innerText('#kw-savedone'); await p.waitForTimeout(400); await p.click('#kw-savedone button:has-text("저장하기")'); await p.waitForTimeout(400);
+    const sh = await p.evaluate(() => window.__shared), q = await p.innerText('#kw-savedone'); await p.click('#kw-savedone button:has-text("저장됨")'); await p.waitForTimeout(900);
+    console.log('save failed: 직접 저장 줄:', /저장하기/.test(bar) && /파일에 저장/.test(bar), '| 같은 방법 되풀이:', dl.length, '| 공유:', sh, '| 물음:', /저장됐나요/.test(q), '| 남은 것:', (await jobs()).length);
+    await open({ short: true, dur: 12, vid: 'SHORTSID001' }, '/shorts/SHORTSID001'); await pick('1080p'); await wait(); await p.waitForTimeout(500);
+    await p.click('#kw-yt button:has-text("직접 저장")'); await p.waitForSelector('#kw-savedone', { timeout: 5000 }); console.log('direct save button: true');
+    await p.evaluate(() => sessionStorage.clear()); await edit({ saver: 0, byHand: false, savedAt: 1 }); dl = [];   // 예전 버전이 '저장함'으로 적어 놓은 영상
+    await p.goto('https://m.youtube.com/'); await p.waitForTimeout(2500); console.log('old version leftover → saved again:', dl.length, '| 지워지지 않음:', (await jobs()).length);
+  });
   await T('photos', async () => {
     await open({ short: true, dur: 12, vid: 'SHORTSID001' }, '/shorts/SHORTSID001');
     await p.evaluate(() => localStorage.setItem('gm_saveSet', '{"saveTo":"photos"}')); await p.addInitScript(() => { navigator.canShare = () => true; navigator.share = async d => { window.__shared = d.files[0].name + ':' + d.files[0].type; }; });

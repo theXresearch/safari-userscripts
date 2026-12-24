@@ -1,6 +1,8 @@
 // 모의 YouTube (m.youtube.com): 진짜 MediaSource(iPhone처럼 ManagedMediaSource 우선)에 조각을 넘기는 플레이어
 // 실제처럼: 조각을 아무 데서나 잘라 넘김, 처음엔 낮은 화질, 앞 광고, 가득 차면 거절, 30초 앞까지만 미리 받음, 지난 구간 버림, 자동 더빙, 끝나면 다음 영상
 window.__mock = function (O) {
+  // 실제 YouTube처럼 페이지 안의 링크 클릭을 모두 가로채 직접 이동시킴 (2026-12-23 실제 사이트에서 확인)
+  document.addEventListener('click', e => { const a = e.target.closest && e.target.closest('a[href]'); if (a) { e.preventDefault(); location.href = a.href; } });
   const pl = document.createElement('div'); pl.id = 'movie_player'; pl.className = 'html5-video-player';
   pl.style.cssText = 'width:390px;height:220px;background:#000'; document.body.prepend(pl);
   const el = document.createElement('video'); el.style.cssText = 'width:390px;height:220px'; el.playsInline = true; el.muted = true; pl.append(el);

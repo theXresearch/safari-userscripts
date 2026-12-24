@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Page
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.23.7
+// @version      2026.12.23.8
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-page.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-page.user.js
@@ -37,7 +37,7 @@
 
   // (document-start 순간에는 <html>이 아직 없을 수 있어 그때그때 찾음)
   const root = () => document.documentElement;
-  const VERSION = '2026.12.23.7';
+  const VERSION = '2026.12.23.8';
 
   // ================= 1-2. 광고 미리 빼기 (uBlock·AdGuard의 json-prune 방식) =================
   // YouTube가 영상 정보와 함께 보내는 '광고 일정'(adPlacements·playerAds·adSlots)을 플레이어가 읽기 전에 지움
