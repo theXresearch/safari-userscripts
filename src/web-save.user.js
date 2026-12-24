@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Save
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.24.1
+// @version      2026.12.24.2
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.user.js
@@ -12,7 +12,7 @@
 // @grant        GM.xmlHttpRequest
 // @grant        GM.getValue
 // @grant        GM.setValue
-// @require      https://cdn.jsdelivr.net/gh/theXresearch/safari-userscripts@1872a596945debe871ae93a2aca0dc5b03561054/lib/mediabunny-1.66.8-kw.min.js
+// @require      https://cdn.jsdelivr.net/gh/theXresearch/safari-userscripts@ad32d4feee723af0def2ea6b9a326ea3c8c80ab6/lib/mediabunny-1.66.8-kw.min.js
 // ==/UserScript==
 /* global KwMediaLoad */
 (function () {
@@ -26,7 +26,7 @@
   // 받은 조각은 이 사이트의 저장 공간(IndexedDB)에 차곡차곡 쌓음 → 메모리를 적게 쓰고, 중간에 끊겨도 이어받기
   // 다 받으면 조각을 한 파일로 묶어 '파일에 저장'(파일 앱 → 다운로드) 또는 '공유'(사진 앱에 저장 등)
   const ROOT = document.documentElement;
-  const VERSION = '2026.12.24.1';
+  const VERSION = '2026.12.24.2';
   ROOT.dataset.kwVerSave = VERSION;   // web-main ⚙ '업데이트 확인'용
   const MAX_PARALLEL = 8, MIN_PARALLEL = 2;   // 동시에 받는 조각 수 (서버가 버거워하면 줄이고, 잘 되면 다시 늘림)
   const CHUNK = 4 << 20;                 // 일반 영상 파일은 4MB씩
@@ -495,7 +495,7 @@
       G.files = G.map ? G.blobs.map(b => [G.map, b]) : b0 === 0x47 ? G.blobs.map(b => [b]) : [G.blobs];
       G.open = [];
     };
-    const openG = (G, n) => openIn(new Blob(G.files[n]), [M.MPEG_TS, M.MP4, M.QTFF, M.ADTS, M.MP3]);
+    const openG = (G, n) => openIn(new Blob(G.files[n]), [M.MPEG_TS, M.MP4, M.QTFF, M.WEBM, M.MATROSKA, M.ADTS, M.MP3]);
     try {
       for (const L of lists) for (const G of L) {
         await split(G);
@@ -773,7 +773,7 @@
       j.phase = 0.001; refresh();
       try {
         const r = await toMp4(j, x => { j.phase = x; });
-        Object.assign(j, { fmt: 'mp4', out: true, bytes: r.bytes, codecs: r.codecs, cutSec: Math.round(r.cutSec), state: 'done', warn: '' });
+        Object.assign(j, { fmt: 'mp4', out: true, bytes: r.bytes, codecs: r.codecs, cutSec: Math.round(r.cutSec), state: 'done', warn: r.codecs.some(c => /vp8|vp9|opus|vorbis/.test(c)) ? '이 형식은 VLC·nPlayer 같은 앱에서 보세요' : '' });
         delete j.phase;
         await save(j);
         await DB.delParts(j.id);
@@ -1092,7 +1092,7 @@
   //       → yt-page가 플레이어의 조각을 저장 공간에 넣음 → 빈 곳 없이 다 모이면 여기서 MP4 한 개로 합치고 검사 → 사진 앱에 저장
   // 받는 동안 다른 기능은 모두 꺼져 있고, 평소 시청 화면에는 아무 영향이 없음
   let ytSave = YT ? (() => {
-    try { const s = JSON.parse(sessionStorage.getItem('krSave')); return s && location.pathname === '/watch' && new URLSearchParams(location.search).get('v') === s.vid ? s : null; } catch (e) { return null; }
+    try { const s = JSON.parse(sessionStorage.getItem('krSave')); return s && s.vid && location.href.includes(s.vid) ? s : null; } catch (e) { return null; }
   })() : null;
   const ytCap = () => { try { return JSON.parse(ROOT.dataset.krCap) || {}; } catch (e) { return {}; } };
   const ytCmd = c => { ROOT.dataset.krCapCmd = c; document.dispatchEvent(new Event('kr-cap-cmd')); };
@@ -1107,7 +1107,7 @@
     j.state = 'run'; j.err = '';
     await save(j);
     const h = j.audioOnly ? 144 : j.h || 1080;
-    sessionStorage.setItem('krSave', JSON.stringify({ id: j.id, vid: j.vid, q: h, audio: !!j.audioOnly, bytes: j.bytes || 0, at: ytSave ? ytSave.at : +ROOT.dataset.krT || 0, back: back || (ytSave ? ytSave.back : location.href) }));
+    sessionStorage.setItem('krSave', JSON.stringify({ id: j.id, vid: j.vid, q: h, audio: !!j.audioOnly, bytes: j.bytes || 0, dur: j.dur || 0, at: ytSave ? ytSave.at : +ROOT.dataset.krT || 0, back: back || (ytSave ? ytSave.back : location.href) }));
     // 처음부터 그 화질로 시작하게 (평소 화질은 돌아갔을 때 yt-main이 다시 맞춤)
     try { localStorage.setItem('yt-player-quality', JSON.stringify({ data: JSON.stringify({ quality: h, previousQuality: h }), expiration: Date.now() + 864e5, creation: Date.now() })); } catch (e) {}
     location.replace(`${location.origin}/watch?v=${j.vid}&t=0`);   // t=0: 보던 자리가 아니라 처음부터. replace: 뒤로 가기에 같은 영상이 두 번 남지 않게
@@ -1223,13 +1223,13 @@
     ROOT.dataset.krInfo = ''; ROOT.dataset.krCmd = 'info'; document.dispatchEvent(new Event('kr-cmd'));
     let i = {}; try { i = JSON.parse(ROOT.dataset.krInfo) || {}; } catch (e) {}
     const YTM = location.hostname.startsWith('music.');
-    const vid = (location.pathname.match(/^\/shorts\/([\w-]{11})/) || [])[1] || (YTM && i.vid) || new URLSearchParams(location.search).get('v');
+    const vid = (location.pathname.match(/^\/shorts\/([\w-]{11})/) || [])[1] || (YTM && i.vid) || new URLSearchParams(location.search).get('v') || i.vid;
     if (!vid) return toast('영상을 연 뒤 누르세요');
     if (!ROOT.dataset.krPage) return toast('YT Page 스크립트가 동작하지 않음 → 설치·켜짐 확인');
     if (i.vid && i.vid !== vid) return toast('영상이 바뀌는 중 → 잠시 뒤 다시 누르세요');
     if (i.live) return toast('실시간 방송은 받을 수 없음 (끝난 뒤 가능)');
     if (!hasConv()) return toast('변환기를 불러오지 못함 → 페이지를 새로고침');
-    const name = i.title || document.title.replace(/\s*-\s*YouTube\s*$/, ''), dur = i.dur || 0, by = i.by || {};
+    const name = i.title || document.title.replace(/\s*-\s*YouTube\s*$/, ''), dur = i.dur || Math.round(+ROOT.dataset.krD || mainDuration()), by = i.by || {};
     let hs = Object.keys(by).map(Number).filter(h => h >= 144 && h <= 1080).sort((a, b) => b - a);
     // 크기가 적혀 있지 않은 영상: 플레이어가 알려 준 화질 목록으로
     const LV = { hd1080: 1080, hd720: 720, large: 480, medium: 360, small: 240, tiny: 144 };
@@ -1251,6 +1251,17 @@
       const sheet = document.querySelector('#kw-savepick > div'); sheet.insertBefore(b, sheet.lastChild);
     }
   };
+  // 이름표(rules/youtube.json)를 하루 한 번 받아 둠 → yt-page·yt-main이 다음에 페이지를 열 때 씀. 글자 자료일 뿐 프로그램은 받지 않음
+  const RULES_URL = 'https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/rules/youtube.json';
+  const freshRules = async () => {
+    try {
+      if (Date.now() - (+localStorage.getItem('krRulesAt') || 0) < 864e5) return;
+      localStorage.setItem('krRulesAt', Date.now());
+      const t = await getText(RULES_URL), r = JSON.parse(t);
+      if (r && r.v > 0 && t.length < 20000) localStorage.setItem('krRules', t);
+    } catch (e) {}
+  };
+  if (YT) setTimeout(freshRules, 5000);
   if (YT) document.addEventListener('kr-save', () => ytPick().catch(e => toast('받을 수 없음: ' + e.message)));
   // 받기 전용 화면: 진행 상황만 크게. 영상은 위쪽에서 소리 없이 빠르게 넘어감
   const ytScreen = () => {

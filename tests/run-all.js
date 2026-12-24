@@ -12,7 +12,7 @@ const EXPECT = {
                 /back to 강의채널 label: 1\.5x/, /after off: like= inline endcard= block/, /errors: \[\]/],
   pw_phase3: [/gear label: 🌙 영상 끝/, /SB refetch cats: \["selfpromo"/, /sleep end → cmds: 1 pause \| gear after: ⚙/,
               /double-tap cmds: .*seek:90.*seek:110/, /web fs double-tap: left→ 90 \| right x2→ 110 \| middle exits fs: true → false/, /errors: \[\]/],
-  pw_phase4: [/✓ 광고 일정 1건 제거/, /✓ 원래 음성으로 바꿈/, /✓ 자막 켬: 한국어/, /✓ 화면 구조 정상/, /버전 2026\.12\.24\.1/,
+  pw_phase4: [/✓ 광고 일정 1건 제거/, /✓ 원래 음성으로 바꿈/, /✓ 자막 켬: 한국어/, /✓ 화면 구조 정상/, /버전 2026\.12\.24\.2/,
               /shorts link click → \/watch\?v=SHORTSID001/, /open shorts URL → \/watch\?v=SHORTSID002/,
               /✓ 실드 켜짐 · 막은 광고 창·이동 1번/, /지운 광고 1개/, /dark after off: false/, /open from 🚫 bar event: true/, /errors: \[\]/],
   pw_swipeback: [/short drag 80px: .*after: \/watch \| transform none/, /sideways drag: .*still \/watch/, /long drag 320px: .*after: \/ \| home visible: true/, /errors: \[\]/],
@@ -39,6 +39,11 @@ const EXPECT = {
   pw_shortsad: [/다음 편 목록: SHORT000001,SHORT000002 \| SHORT000001,SHORT000002 \| SHORT000001,SHORT000002 \| 이어보기 true/, /묶음 응답: videoDetails \| 미리 받기: videoDetails/, /유료 광고 포함: 0 \| 제목에 광고: 0 \| 잠깐 남은 글자: 0/,
                 /스폰서 → 넘김: 1/, /상태: ✓ Shorts 사이 광고 .*1개 넘김/, /끄면 그대로: AD000000001,SHORT000001/, /끄면 안 넘김: 0/, /errors: \[\]/],
   'pw_shortsad@webkit': 'pw_shortsad',
+  // YouTube가 바뀐 경우를 일부러 만들어 시험 (이름·조종 기능·주소·광고 이름·형식)
+  pw_ytchange: [/^names\+api gone: done h264360\[3000\]\+aac\[5169\] .* true true/m, /^api ignored: done h264360\[3000\]\+aac\[5169\] .* true true \(\d\d?초\)/m, /^hidden player: done .* true true/m, /^address moved: done h2641080\[3000\].* true true/m,
+                /^ad same shape: done h2641080\[3000\]\+aac\[5169\] .* true true/m, /^ad renamed: done h2641080\[3000\]\+aac\[5169\] .* true true/m, /^only av1: done av1360\[3000\]\+aac\[5169\] .* true true/m, /^only webm: done vp9360\[3000\]\+opus\[\d+\] dur=120 errors=0 원본과 같음: true/m,
+                /^drm: error .*보호된\(DRM\)/m, /^rules before: newAdName,videoDetails$/m, /^rules new name: videoDetails$/m, /^rules broken: newAdName,videoDetails \| 화면 정상: true$/m, /errors: \[\]/],
+  'pw_ytchange@webkit': 'pw_ytchange',
   pw_topbar: [/폭 393: 겹침 없음 true · 가운데 true/, /폭 302: 겹침 없음 true · 가운데 true/],
   // ── 일반 사이트 ──
   pw_save: [/Q sheet: .*하녀 2026 · 길이 0:20 \| 영상 받기 · 0:20/, /Q2 sheet: .*길이 0:40/, /P photos bar: true true \| shared: .*\.mp4:video\/mp4.* \| asked again: false \| jobs left: 0/, /A one tap → auto saved: true \| codecs=h264\+aac h=360 dur=20 decode=ok/, /A name: 샘플 영화 ABC-123 정식 제목\.mp4 \| saved line: true \| already: true/, /A2 default ★: true/,
@@ -80,6 +85,7 @@ const EXPECT = {
 let failed = 0;
 // 두 스크립트에 들어 있는 공통 코드가 원본(tools/shared)과 같은지
 try { execFileSync(process.execPath, [path.join(__dirname, '../tools/sync-shared.js'), '--check'], { encoding: 'utf8' }); console.log('✓ 공통 코드 일치'); } catch (e) { failed++; console.log(e.stdout); }
+try { execFileSync(process.execPath, [path.join(__dirname, '../tools/make-rules.js'), '--check'], { encoding: 'utf8' }); console.log('✓ rules/youtube.json 일치'); } catch (e) { failed++; console.log(e.stdout); }
 // 업데이트용 .meta.js가 .user.js 머리말과 같은지 (버전을 바꾸고 tools/make-meta.js를 안 돌린 경우 잡기)
 const fs = require('fs');
 for (const f of fs.readdirSync(path.join(__dirname, '../src')).filter(n => n.endsWith('.user.js'))) {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Save
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.24.1
+// @version      2026.12.24.2
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.user.js
@@ -12,5 +12,5 @@
 // @grant        GM.xmlHttpRequest
 // @grant        GM.getValue
 // @grant        GM.setValue
-// @require      https://cdn.jsdelivr.net/gh/theXresearch/safari-userscripts@1872a596945debe871ae93a2aca0dc5b03561054/lib/mediabunny-1.66.8-kw.min.js
+// @require      https://cdn.jsdelivr.net/gh/theXresearch/safari-userscripts@ad32d4feee723af0def2ea6b9a326ea3c8c80ab6/lib/mediabunny-1.66.8-kw.min.js
 // ==/UserScript==

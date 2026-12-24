@@ -1,0 +1,27 @@
+{
+  "v": 1,
+  "player": "#movie_player",
+  "players": "#movie_player, #shorts-player, .html5-video-player",
+  "adClass": [
+    "ad-showing",
+    "ad-interrupting"
+  ],
+  "adSkip": ".ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button",
+  "adKeys": [
+    "adPlacements",
+    "playerAds",
+    "adSlots",
+    "adBreakHeartbeatParams"
+  ],
+  "reelAd": "command.reelWatchEndpoint.adClientParams.isAd",
+  "adLabel": [
+    "스폰서",
+    "광고",
+    "Sponsored",
+    "Ad"
+  ],
+  "shortsBox": "#carousel-player-slot",
+  "nextShort": "button[aria-label*=\"다음 동영상\"], button[aria-label*=\"Next video\"], #navigation-button-down button",
+  "topbar": "ytm-mobile-topbar-renderer, #header-bar",
+  "logo": "ytm-home-logo"
+}

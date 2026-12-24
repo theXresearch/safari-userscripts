@@ -88,6 +88,19 @@ Shortcuts 앱 → + → 이름 "영상 모두 삭제" → Get Contents of Folder
 
 반복 노출 횟수(`SEEN_MAX`), 휴식 간격(`BREAK_MS`)은 `yt-main.user.js` 위쪽에서 바꿀 수 있습니다.
 
+## YouTube가 바뀌어도 받아지게 하는 설계
+
+YouTube를 흉내 내 주소를 알아내는 방식은 YouTube가 바뀔 때마다 고쳐야 합니다. 여기서는 YouTube 플레이어가 스스로 받아 Safari에 넘기는 조각을 저장하므로, 서버 쪽 방식(서명·토큰·주소)이 바뀌어도 영향이 없습니다.
+
+| 층 | 하는 일 | YouTube가 바꾸면 |
+|---|---|---|
+| 받기 | 웹 표준 MediaSource로 넘어가는 조각 저장 (MP4·WebM 모두) | 영향 없음 |
+| 조종 | 화질·이동·다시 시작 | YouTube 기능이 없어지거나 듣지 않으면 표준 `<video>`와 새로고침+이어받기로 대신함 |
+| 형식 | H.264·AAC로 받기 | 오지 않으면 AV1 → WebM 순으로 넓혀 다시 시도 |
+| 이름 | 광고 자료·화면 요소 이름 | `rules/youtube.json`만 고치면 폰이 하루 한 번 받아 씀 (재설치 필요 없음) |
+
+`tests/pw_ytchange.js`가 이름·기능·주소·형식을 일부러 망가뜨려 확인합니다. 한계: YouTube가 모든 영상을 DRM으로 잠그면 받을 수 없고, 그것을 푸는 기능은 만들지 않습니다.
+
 ## 알려진 한계
 
 - **백그라운드 재생**: 2026년 초부터 YouTube가 모바일 브라우저의 백그라운드 재생을 막고 있습니다. 화면 숨김 감지 차단으로 대응하지만, 가장 확실한 방법은 PiP입니다.
@@ -103,7 +116,7 @@ Shortcuts 앱 → + → 이름 "영상 모두 삭제" → Get Contents of Folder
 npm install
 npx playwright install chromium webkit   # webkit = Safari 엔진
 npm run lint
-npm test        # tests/run-all.js — 시험 33개 (가짜 페이지 + 실제 HLS 영상 받기, ffmpeg 필요)
+npm test        # tests/run-all.js — 시험 35개 (가짜 페이지 + 실제 HLS 영상 받기, ffmpeg 필요)
 ```
 
 GitHub에 올리면(push) 자동으로 시험이 돌아갑니다(`.github/workflows/test.yml`).

@@ -11,3 +11,8 @@ v testsrc2 1080x1920 12 s1080.mp4 3000k; a 500 12 sorig.mp4
 ffmpeg -v error -y -f lavfi -i "color=red:s=1280x720,drawbox=280:0:720:720:green:fill" -frames:v 1 max.jpg
 ffmpeg -v error -y -f lavfi -i "color=blue:s=640x360,pad=640:480:0:60:black" -frames:v 1 sd.jpg
 ffmpeg -v error -y -f lavfi -i "color=yellow:s=600x600" -frames:v 1 art.jpg
+# 형식이 바뀐 경우: WebM(VP9·Opus), AV1(MP4), 암호화된 MP4
+ffmpeg -v error -y -f lavfi -i "testsrc2=s=640x360:r=25:d=120" -pix_fmt yuv420p -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 300k -g 125 -keyint_min 125 -cluster_time_limit 5000 v.webm
+ffmpeg -v error -y -f lavfi -i "sine=440:r=48000:d=120" -c:a libopus -b:a 96k -cluster_time_limit 5000 a.webm
+ffmpeg -v error -y -f lavfi -i "testsrc2=s=640x360:r=25:d=120" -pix_fmt yuv420p -c:v libsvtav1 -preset 12 -crf 45 -g 125 $F av1.mp4 2>/dev/null
+ffmpeg -v error -y -i 360.mp4 -t 20 -c copy $F -encryption_scheme cenc-aes-ctr -encryption_key 76a6c65c5ea762046bd749a2e632ccbb -encryption_kid a7e61c373e219033c21091fa607bf3b8 enc.mp4

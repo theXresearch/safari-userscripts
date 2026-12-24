@@ -3,14 +3,19 @@
 window.__mock = function (O) {
   // 실제 YouTube처럼 페이지 안의 링크 클릭을 모두 가로채 직접 이동시킴 (2026-12-23 실제 사이트에서 확인)
   document.addEventListener('click', e => { const a = e.target.closest && e.target.closest('a[href]'); if (a) { e.preventDefault(); location.href = a.href; } });
-  const pl = document.createElement('div'); pl.id = 'movie_player'; pl.className = 'html5-video-player';
+  const pl = document.createElement('div'); pl.id = O.noapi ? 'x9f' : 'movie_player'; pl.className = O.noapi ? 'q1' : 'html5-video-player';
   pl.style.cssText = 'width:390px;height:220px;background:#000'; document.body.prepend(pl);
-  const el = document.createElement('video'); el.style.cssText = 'width:390px;height:220px'; el.playsInline = true; el.muted = true; pl.append(el);
+  const el = document.createElement('video'); el.style.cssText = 'width:390px;height:220px'; el.playsInline = true; el.muted = true; (O.shadow ? pl.attachShadow({ mode: 'closed' }) : pl).append(el); window.__el = el;
   const M = window.ManagedMediaSource || window.MediaSource, log = window.__log = { appends: 0, quota: 0, loads: 0, seeks: 0, sets: [], blocked: 0 };
   const u32 = (b, o) => b[o] * 16777216 + ((b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]);
   const files = {};
   const get = n => files[n] || (files[n] = fetch('/fx/' + n).then(r => r.arrayBuffer()).then(ab => {   // 파일 → 머리 + 조각들
     const b = new Uint8Array(ab), segs = []; let at = 0, head = 0, ts = 1, m = -1;
+    if (/webm$/.test(n)) {                                  // WebM: Cluster(1F43B675) 단위
+      const pos = []; for (let i = 0; i + 4 < b.length; i++) if (b[i] === 0x1F && b[i + 1] === 0x43 && b[i + 2] === 0xB6 && b[i + 3] === 0x75) pos.push(i);
+      pos.forEach((x, i) => { let e = x + 5; while (b[e] !== 0xE7) e++; const l = b[e + 1] & 127; let t = 0; for (let k = 0; k < l; k++) t = t * 256 + b[e + 2 + k]; segs.push({ t: t / 1000, d: b.subarray(x, pos[i + 1] || b.length) }); });
+      return { head: b.subarray(0, pos[0]), segs };
+    }
     while (at + 8 <= b.length) { const n2 = u32(b, at), t = String.fromCharCode(...b.subarray(at + 4, at + 8));
       if (t === 'moov') { head = at + n2; const s = new TextDecoder('latin1').decode(b.subarray(at, at + n2)).indexOf('mdhd') + at; ts = u32(b, s + 16); }
       if (t === 'moof') m = at;
@@ -21,11 +26,12 @@ window.__mock = function (O) {
   const LV = { hd1080: '1080', hd720: '720', medium: '360' }, vid = O.vid;
   let cur = vid, q = 'medium', pinned = false, track = O.dub ? { id: 'ko.dub' } : { id: 'en.0', isOriginalTrack: true }, gen = 0, ad = !!O.ad, lost = O.lose || 0, stop = false;
   if (O.full) { const ap = SourceBuffer.prototype.appendBuffer; let n = 0; SourceBuffer.prototype.appendBuffer = function (d) { if (++n % 7 === 0) throw new DOMException('full', 'QuotaExceededError'); return ap.call(this, d); }; }   // 버퍼가 가득 찼다고 거절
-  const types = { v: 'video/mp4; codecs="avc1.640028"', a: 'audio/mp4; codecs="mp4a.40.2"' };
+  const types = O.fmt === 'webm' ? { v: 'video/webm; codecs="vp9"', a: 'audio/webm; codecs="opus"' } : { v: O.fmt === 'av1' ? 'video/mp4; codecs="av01.0.05M.08"' : 'video/mp4; codecs="avc1.640028"', a: 'audio/mp4; codecs="mp4a.40.2"' };
+  if (!Object.values(types).every(t => M.isTypeSupported(t))) { log.unsupported = true; O.bad2 = true; }     // 재생할 수 있는 형식이 없다고 하면 시작하지 않음
   if (M.isTypeSupported('video/webm; codecs="vp9"')) log.vp9 = true;
   const start = async at => {
     const g = ++gen, ms = new M(), isAd = ad; log.loads++;
-    pl.classList.toggle('ad-showing', isAd);
+    pl.classList.toggle(O.adname || 'ad-showing', isAd);
     el.disableRemotePlayback = true;
     const opened = new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
     el.src = URL.createObjectURL(ms); await opened;
@@ -38,7 +44,7 @@ window.__mock = function (O) {
       const upd = () => new Promise(r => { if (!sb.updating) return r(); sb.addEventListener('updateend', r, { once: true }); });
       const push = async bytes => { for (let i = 0; i < bytes.length && g === gen;) { const n = Math.min(bytes.length - i, 20000 + Math.floor(Math.random() * 90000)); await upd(); try { sb.appendBuffer(bytes.slice(i, i + n)); log.appends++; } catch (e) { if (e.name === 'QuotaExceededError') { log.quota++; await new Promise(r => setTimeout(r, 30)); const t = el.currentTime; if (t > 12) { await upd(); sb.remove(0, t - 10); } continue; } if (g === gen) throw e; return; } await upd(); i += n; } };
       while (g === gen && !stop) {
-        const name = isAd ? (k === 'v' ? 'ad.mp4' : 'ada.mp4') : O.short ? (k === 'v' ? 's1080.mp4' : 'sorig.mp4') : k === 'a' ? (/dub/.test(track.id) ? 'dub.mp4' : 'orig.mp4') : LV[q] + '.mp4', f = await get(name), t = el.currentTime;
+        const name = isAd ? (k === 'v' ? 'ad.mp4' : 'ada.mp4') : O.short ? (k === 'v' ? 's1080.mp4' : 'sorig.mp4') : O.fmt === 'webm' ? k + '.webm' : O.fmt === 'enc' && k === 'v' ? 'enc.mp4' : O.fmt === 'av1' && k === 'v' ? 'av1.mp4' : k === 'a' ? (/dub/.test(track.id) ? 'dub.mp4' : 'orig.mp4') : LV[q] + '.mp4', f = await get(name), t = el.currentTime;
         if (k === 'a' && last && last !== name) { sb.abort(); await upd(); sb.remove(0, dur); await upd(); pos = null; }
         const inBuf = x => { for (let i = 0; i < sb.buffered.length; i++) if (sb.buffered.start(i) <= x + 0.3 && sb.buffered.end(i) > x) return sb.buffered.end(i); return 0; };
         const end = t > dur - 0.3 ? dur : inBuf(t);
@@ -63,8 +69,11 @@ window.__mock = function (O) {
     setPlaybackQualityRange: x => { log.sets.push(x); pinned = true; setTimeout(() => { if (LV[x]) q = x; }, 400); }, seekTo: t => { log.seeks++; el.currentTime = t; }, playVideo: () => { el.play().catch(() => {}); }, pauseVideo: () => el.pause(),
     loadVideoById: o => { log.reloads = (log.reloads || 0) + 1; cur = o.videoId; start(o.startSeconds || 0); el.play().catch(() => {}); },
     getAvailableAudioTracks: () => (O.dub ? [{ id: 'ko.dub' }, { id: 'en.orig', isOriginalTrack: true }] : [track]), getAudioTrack: () => track, setAudioTrack: t => { track = t; log.sets.push('audio ' + t.id); } });
-  setTimeout(() => { if (!pinned && !O.short) q = 'hd720'; }, 6000);
+  if (O.noapi) Object.keys(pl).forEach(k => { if (typeof pl[k] === 'function') delete pl[k]; });        // YouTube가 조종 기능을 모두 없앤 경우
+  if (O.noop) ['seekTo', 'loadVideoById', 'setPlaybackQualityRange'].forEach(k => { pl[k] = () => { log.noop = (log.noop || 0) + 1; }; });   // 있지만 듣지 않는 경우
+  if (O.noapi || O.noop) q = localStorage.getItem('mockq') || q;                                        // 지난번 인터넷 속도를 기억해 그 화질로 시작
+  setTimeout(() => { if (!pinned && !O.short) { q = 'hd720'; localStorage.setItem('mockq', q); } }, 4000);
   if (O.hls) { pl.play = 0; el.src = O.hls; return; }        // 조각 대신 재생 목록 주소로 재생하는 기기
   if (O.block) { const pv = el.play; let ok = false; document.addEventListener('click', () => { ok = true; if (O.block === 'strict' && !log.loads) start(0); }, true); el.play = function () { return ok ? pv.call(el) : Promise.reject(new DOMException('x', 'NotAllowedError')); }; }   // 저전력 모드: 누르기 전에는 재생 거절
-  if (!O.bad && !O.live && O.block !== 'strict') { start(ad ? 0 : O.resume || 0); el.play().catch(() => {}); }
+  if (!O.bad && !O.bad2 && !O.live && O.block !== 'strict') { start(ad ? 0 : O.resume || 0); el.play().catch(() => {}); }
 };

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Main
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.24.1
+// @version      2026.12.24.2
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.user.js
@@ -32,8 +32,41 @@
   // 받기 전용 화면 (web-save가 연 것): 시청 기능은 모두 쓰지 않음. 받기가 끝나면 그 자리에서 시작
   try {
     const s = JSON.parse(sessionStorage.getItem('krSave'));
-    if (s && location.pathname === '/watch' && new URLSearchParams(location.search).get('v') === s.vid) return document.addEventListener('kr-save-end', () => run(), { once: true });
+    if (s && s.vid && location.href.includes(s.vid)) return document.addEventListener('kr-save-end', () => run(), { once: true });
   } catch (e) {}
+
+  // >>> 공통 코드 yt-rules (tools/shared/yt-rules.js를 고친 뒤 node tools/sync-shared.js)
+  // YouTube가 바꿀 수 있는 이름(화면 요소·자료 항목)을 모두 여기 모음. 이름이 바뀌면 GitHub의 rules/youtube.json만 고치면
+  // web-save가 하루 한 번 받아 둔 것을 다음에 페이지를 열 때 씀 → 폰에서 다시 설치하지 않아도 됨
+  // (이름만 담긴 자료이고 프로그램 코드는 받지 않음. 모양이 이상한 값은 버리고 아래 기본값을 씀)
+  const RULES = (() => {
+    const base = {
+      v: 1,
+      player: '#movie_player',
+      players: '#movie_player, #shorts-player, .html5-video-player',
+      adClass: ['ad-showing', 'ad-interrupting'],
+      adSkip: '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button',
+      adKeys: ['adPlacements', 'playerAds', 'adSlots', 'adBreakHeartbeatParams'],
+      reelAd: 'command.reelWatchEndpoint.adClientParams.isAd',
+      adLabel: ['스폰서', '광고', 'Sponsored', 'Ad'],
+      shortsBox: '#carousel-player-slot',
+      nextShort: 'button[aria-label*="다음 동영상"], button[aria-label*="Next video"], #navigation-button-down button',
+      topbar: 'ytm-mobile-topbar-renderer, #header-bar',
+      logo: 'ytm-home-logo'
+    };
+    try {
+      const got = JSON.parse(localStorage.getItem('krRules')), text = s => typeof s === 'string' && s.length > 0 && s.length < 600;
+      if (got && got.v > base.v) for (const k of Object.keys(base)) {
+        const x = got[k];
+        if (Array.isArray(base[k])) { if (Array.isArray(x) && x.length && x.length < 40 && x.every(text)) base[k] = x; continue; }
+        if (typeof x !== typeof base[k] || (k !== 'v' && !text(x))) continue;
+        if (k !== 'v' && k !== 'reelAd') document.createDocumentFragment().querySelector(x);   // 쓸 수 없는 선택자면 여기서 오류 → 그 뒤는 기본값
+        base[k] = x;
+      }
+    } catch (e) {}
+    return base;
+  })();
+  // <<< 공통 코드 yt-rules
 
   // ================= 설정 =================
   const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];               // YouTube 자체 속도 값만 사용
@@ -52,7 +85,7 @@
   const loadJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
 
   // ================= 설정 (⚙ 버튼으로 켜고 끔, yt-page도 같은 값을 읽음) =================
-  const VERSION = '2026.12.24.1';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
+  const VERSION = '2026.12.24.2';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
   const SET = Object.assign({ prune: true, origAudio: true, sb: true, chanSpeed: true, fresh: true, rest: true, tidy: true, endCards: true,
     shortsNormal: false, swipeBack: true, capLang: '', sbCats: SB_ALL.filter(c => c[2]).map(c => c[0]) }, loadJson('krSet', {}));
   const saveSet = () => localStorage.setItem('krSet', JSON.stringify(SET));
@@ -100,8 +133,8 @@
   }, true);
   const vidId = () => new URLSearchParams(location.search).get('v');
   const pageKey = () => (isShorts() ? location.pathname : (vidId() || ''));
-  const playerEl = () => document.querySelector('#movie_player, #shorts-player, .html5-video-player');
-  const isAd = () => { const p = playerEl(); return !!(p && p.classList.contains('ad-showing')); };
+  const playerEl = () => document.querySelector(RULES.players);
+  const isAd = () => { const p = playerEl(); return !!p && RULES.adClass.some(c => p.classList.contains(c)); };
   // 오류가 나도 다음 회차는 계속 실행
   // 이 스크립트가 쓴 시간을 재 둠 → ⚙ 작동 상태에 '1초당 몇 ms' (1분마다 새로 셈)
   const perf = { ms: 0, max: 0, from: Date.now(), last: null };
@@ -541,7 +574,7 @@
     if (advancing) return;
     advancing = true;
     const before = location.pathname;
-    const btn = document.querySelector('button[aria-label*="다음 동영상"], button[aria-label*="Next video"], #navigation-button-down button');
+    const btn = document.querySelector(RULES.nextShort);
     if (btn) btn.click();
     setTimeout(() => {
       if (location.pathname === before)
@@ -589,16 +622,16 @@
 
   // 목록에서 미리 빼지 못한 Shorts 광고 대비 (빼기는 yt-page): 이 편의 화면에 '스폰서' 글자가 따로 붙어 있으면 바로 다음 편으로
   // ('유료 광고 포함' 같은 일반 Shorts의 안내는 해당하지 않게, 글자가 정확히 같을 때만)
-  const AD_LABEL = /^(스폰서|광고|Sponsored|Ad)(\s*[·•].*)?$/i;
+  const adLabel = t => { const h = t.trim().split(/\s*[·•]/)[0].toLowerCase(); return RULES.adLabel.some(x => x.toLowerCase() === h); };
   let reelAdSkips = 0;
   const skipReelAd = (v, key) => {
-    const box = document.getElementById('carousel-player-slot') || (v.__krItemKey === key && v.__krItem);   // 지금 보는 편의 글자가 들어 있는 상자
+    const box = document.querySelector(RULES.shortsBox) || (v.__krItemKey === key && v.__krItem);   // 지금 보는 편의 글자가 들어 있는 상자
     if (!SET.prune || !box) return;
     if (v.__krAdKey !== key) { v.__krAdKey = key; v.__krAdTry = 0; v.__krAdHit = 0; }
     if (v.__krAdTry++ > 5) return;                         // 글자는 조금 늦게 붙으므로 처음 몇 초만 확인
     const w = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
     let hit = false;
-    for (let n; !hit && (n = w.nextNode());) hit = AD_LABEL.test(n.nodeValue.trim());
+    for (let n; !hit && (n = w.nextNode());) hit = adLabel(n.nodeValue);
     v.__krAdHit = hit ? v.__krAdHit + 1 : 0;
     if (v.__krAdHit === 2) { v.__krAdTry = 9; reelAdSkips++; nextShort(); }   // 두 번(1초) 이어서 보일 때만: 앞 편의 글자가 잠깐 남은 것일 수 있음
   };
@@ -1158,7 +1191,7 @@
     if (isShorts()) return set('display:flex;flex-direction:column;align-items:flex-end;right:6px;bottom:calc(84px + env(safe-area-inset-bottom));');
     if (pseudoFs.video()) return set('display:none;');   // 가로 전체화면: 영상만 (버튼은 세로 화면에 있음, PiP는 두 손가락 톡)
     if (!vidId()) return set('display:none;');
-    const head = document.querySelector('ytm-mobile-topbar-renderer, #header-bar'), logo = document.querySelector('ytm-home-logo');
+    const head = document.querySelector(RULES.topbar), logo = document.querySelector(RULES.logo);
     const hr = head && head.getBoundingClientRect(), lr = logo && logo.getBoundingClientRect();
     if (hr && hr.height > 20 && hr.bottom > 0) {
       const top = Math.round(hr.top + (hr.height - 22) / 2), left = Math.round((lr && lr.width ? lr.right : hr.left) + 8);
@@ -1204,7 +1237,7 @@
     // 광고: '건너뛰기' 버튼이 나오면 누르기만 함.
     // (광고 위치를 강제로 옮기면 YouTube가 감지하거나 이어 붙은 본 영상까지 끝으로 밀려 플레이어가 멈춤)
     if (ad) {
-      const skipBtns = document.querySelectorAll('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button');
+      const skipBtns = document.querySelectorAll(RULES.adSkip);
       if (skipBtns.length) { adSkips++; skipBtns.forEach(b => b.click()); }
       return;
     }
@@ -1333,7 +1366,7 @@
     }
     // 화면 구조 점검: 이 스크립트가 기대하는 YouTube 화면 요소가 있는지
     const need = id && !isShorts()
-      ? [['플레이어', '#movie_player'], ['상단 바', 'ytm-mobile-topbar-renderer, #header-bar'],
+      ? [['플레이어', RULES.player], ['상단 바', RULES.topbar],
          ['제목 줄', 'yt-video-metadata-view-model, ytm-slim-video-metadata-section-renderer, .slim-video-information-title']]
       : location.pathname === '/' ? [['홈 목록', 'ytm-rich-item-renderer, ytm-video-with-context-renderer']] : [];
     const miss = need.filter(([, sel]) => !document.querySelector(sel)).map(([n]) => n);
