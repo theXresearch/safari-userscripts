@@ -1,5 +1,5 @@
-// 실제 YouTube 점검 (매일 GitHub에서 자동 실행): 공개 영상 하나를 ⬇ → 화질 → 저장까지 해 봄
-//  정상 = 끝코드 0 · YouTube가 이 서버의 접속을 막음(봇 확인) = 판단 불가, 0 · 받기가 안 됨 = 1 → GitHub가 메일로 알림
+// 실제 YouTube 점검 (직접 실행: node tests/live_check.js — GitHub 서버는 YouTube가 항상 막아서 자동 실행은 두지 않음): 공개 영상 하나를 ⬇ → 화질 → 저장까지 해 봄
+//  정상 = 끝코드 0 · YouTube가 이 서버의 접속을 막음(봇 확인) = 판단 불가, 0 · 받기가 안 됨 = 1
 const pw = require('playwright'), fs = require('fs'), path = require('path'), { spawnSync } = require('child_process');
 const S = n => fs.readFileSync(path.join(__dirname, '../src/', n), 'utf8'), LIB = fs.readFileSync(path.join(__dirname, '../lib/mediabunny-1.66.8-kw.min.js'), 'utf8');
 const VID = process.argv[2] || 'jNQXAC9IVRw';                // 'Me at the zoo' (YouTube 첫 영상, 19초)
