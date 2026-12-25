@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Main
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.24.3
+// @version      2026.12.25.1
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.user.js
@@ -47,7 +47,7 @@
   // (이름만 담긴 자료이고 프로그램 코드는 받지 않음. 모양이 이상한 값은 버리고 아래 기본값을 씀)
   const RULES = (() => {
     const base = {
-      v: 2,
+      v: 3,
       player: '#movie_player',
       players: '#movie_player, #shorts-player, .html5-video-player',
       adClass: ['ad-showing', 'ad-interrupting'],
@@ -62,7 +62,11 @@
       musicPage: 'ytmusic-player-page',
       musicNext: 'ytmusic-player-page .next-button, ytmusic-player-bar .next-button',
       musicPromo: 'ytmusic-mealbar-promo-renderer',
-      musicStill: 'ytmusic-you-there-renderer'
+      musicStill: 'ytmusic-you-there-renderer',
+      musicBar: 'ytmusic-player-bar',
+      musicQueue: 'ytmusic-player-queue-item',
+      musicRow: 'ytmusic-responsive-list-item-renderer, ytmusic-two-row-item-renderer',
+      musicArtist: 'a[href*="channel/"], a[href*="browse/UC"]'
     };
     try {
       const got = JSON.parse(localStorage.getItem('krRules')), text = s => typeof s === 'string' && s.length > 0 && s.length < 600;
@@ -95,9 +99,9 @@
   const loadJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
 
   // ================= 설정 (⚙ 버튼으로 켜고 끔, yt-page도 같은 값을 읽음) =================
-  const VERSION = '2026.12.24.3';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
+  const VERSION = '2026.12.25.1';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
   const SET = Object.assign({ prune: true, origAudio: true, sb: true, chanSpeed: true, fresh: true, rest: true, tidy: true, endCards: true,
-    shortsNormal: false, swipeBack: true, capLang: '', sbCats: SB_ALL.filter(c => c[2]).map(c => c[0]) }, MUSIC ? { rest: false } : {}, loadJson('krSet', {}));
+    shortsNormal: false, swipeBack: true, capLang: '', sbCats: SB_ALL.filter(c => c[2]).map(c => c[0]) }, MUSIC ? { rest: false, multi: true } : {}, loadJson('krSet', {}));
   const saveSet = () => localStorage.setItem('krSet', JSON.stringify(SET));
   const applySet = () => {   // CSS로 처리하는 항목은 <html> 표시로 켜고 끔
     if (MUSIC) return;
@@ -1381,12 +1385,13 @@
     ['sb', '스폰서 구간 건너뛰기', '광고·홍보·인트로 등 (SponsorBlock)'],
     ['chanSpeed', '채널별 속도 기억', '속도를 고르면 그 채널에만 적용 (Shorts는 채널과 관계없이 하나로 기억)'],
     ['fresh', '홈: 본 영상·반복 영상 숨김', '새 영상이 위로', true],
+    ['multi', '여러 곡 한꺼번에 받기', '곡 목록 화면에 ⬇ 버튼을 보여 줌. 문제가 생기면 이것만 끄세요 — 한 곡 받기는 그대로 됩니다'],
     ['rest', '1시간 연속 재생 시 휴식', ''],
     ['tidy', '좋아요·댓글·채널 로고 숨김', '', true],
     ['endCards', '영상 위 추천·정보 카드 숨김', ''],
     ['shortsNormal', 'Shorts를 일반 화면으로 열기', '속도·진행 막대·스폰서 건너뛰기를 Shorts에서도'],
     ['swipeBack', '영상을 아래로 내려 이전 화면으로', 'YouTube 앱처럼 영상을 손가락으로 끌어내리면 보던 목록으로']
-  ].filter(([k]) => !MUSIC || /^(prune|sb|rest)$/.test(k));
+  ].filter(([k]) => (MUSIC ? /^(prune|sb|multi|rest)$/.test(k) : k !== 'multi'));
   // ----- 작동 상태 (⚙ 아래쪽): 보이지 않게 동작하는 기능이 실제로 되고 있는지 표시 -----
   // 문제가 생기면 이 화면 스크린샷 한 장으로 원인을 알 수 있게
   const statusLines = () => {
@@ -1411,6 +1416,11 @@
         : sbSegs.length ? [ok, `스폰서 구간 ${sbSegs.length}개 · ${st.skips || 0}번 건너뜀`] : [ok, '이 영상엔 등록된 스폰서 구간 없음']);
       L.push([ok, `속도 ${speedLabel()} · ${MUSIC ? '음악 속도' : SET.chanSpeed && chanSpeeds[chan()] ? `'${chan().slice(0, 14)}' 채널 기억` : '기본 속도'}`]);
       L.push(MUSIC ? [ok, '잠금 화면 버튼: YouTube Music 것을 그대로 씀'] : [st.ms ? ok : no, st.ms ? '잠금 화면 버튼 연결됨' : '잠금 화면 버튼 연결 대기']);
+    }
+    if (MUSIC) {
+      const m = loadJsonStr(html.dataset.kwSongs);
+      L.push(!SET.multi ? [no, '여러 곡 받기: 꺼짐'] : !html.dataset.kwVerSave ? [warn, '여러 곡 받기: web-save 파일이 필요함'] : m.err ? [warn, '여러 곡 받기에 문제가 있음: ' + m.err]
+        : [ok, `여러 곡 받기: ${m.n ? `목록 화면에서 ${m.n}곡 찾음` : '대기 중'}${m.how ? ' · ' + m.how : ''}`]);
     }
     // 화면 구조 점검: 이 스크립트가 기대하는 YouTube 화면 요소가 있는지
     const need = MUSIC ? [['재생 화면', RULES.musicPage], ['다음 곡 버튼', RULES.musicNext]] : id && !isShorts()

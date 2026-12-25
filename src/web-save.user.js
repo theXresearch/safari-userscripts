@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         Web Save
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.24.3
+// @version      2026.12.25.1
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/web-save.user.js
-// @description  일반 사이트·YouTube 영상 내려받기 (데이터 없이 나중에 보기): ⬇ 한 번 → 기본 화질(1080p)로 받아 영상 제목 그대로 Downloads 폴더(파일 앱)에 저장, 저장 후 임시 파일 자동 삭제 / 🎵 소리만 받기, 다른 화질 선택, M3U8(HLS)·MPD(DASH)·MP4, 자막 함께 저장, 암호화(AES-128) 해독, 영상·소리를 MP4 한 개로 합치고 저장 전 검사, 주소 만료 자동 복구, 이어받기, 차례 받기, 공간 확인, 임시 파일·받은 영상 모두 지우기, 받은 기록
+// @description  일반 사이트·YouTube 영상 내려받기 (데이터 없이 나중에 보기): ⬇ 한 번 → 기본 화질(1080p)로 받아 영상 제목 그대로 Downloads 폴더(파일 앱)에 저장, 저장 후 임시 파일 자동 삭제 / 🎵 소리만 받기, 다른 화질 선택, M3U8(HLS)·MPD(DASH)·MP4, 자막 함께 저장, 암호화(AES-128) 해독, 영상·소리를 MP4 한 개로 합치고 저장 전 검사, 주소 만료 자동 복구, 이어받기, 차례 받기, YouTube Music 여러 곡 한꺼번에, 공간 확인, 임시 파일·받은 영상 모두 지우기, 받은 기록
 // @match        *://*/*
 // @run-at       document-end
 // @noframes
@@ -22,11 +22,52 @@
   const YT = /(^|\.)youtube\.com$/.test(location.hostname);
   if (YT && !/^(m|www|music)\.youtube\.com$/.test(location.hostname)) return;
 
+  // >>> 공통 코드 yt-rules (tools/shared/yt-rules.js를 고친 뒤 node tools/sync-shared.js)
+  // YouTube가 바꿀 수 있는 이름(화면 요소·자료 항목)을 모두 여기 모음. 이름이 바뀌면 GitHub의 rules/youtube.json만 고치면
+  // web-save가 하루 한 번 받아 둔 것을 다음에 페이지를 열 때 씀 → 폰에서 다시 설치하지 않아도 됨
+  // (이름만 담긴 자료이고 프로그램 코드는 받지 않음. 모양이 이상한 값은 버리고 아래 기본값을 씀)
+  const RULES = (() => {
+    const base = {
+      v: 3,
+      player: '#movie_player',
+      players: '#movie_player, #shorts-player, .html5-video-player',
+      adClass: ['ad-showing', 'ad-interrupting'],
+      adSkip: '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button',
+      adKeys: ['adPlacements', 'playerAds', 'adSlots', 'adBreakHeartbeatParams'],
+      reelAd: 'command.reelWatchEndpoint.adClientParams.isAd',
+      adLabel: ['스폰서', '광고', 'Sponsored', 'Ad'],
+      shortsBox: '#carousel-player-slot',
+      nextShort: 'button[aria-label*="다음 동영상"], button[aria-label*="Next video"], #navigation-button-down button',
+      topbar: 'ytm-mobile-topbar-renderer, #header-bar',
+      logo: 'ytm-home-logo',
+      musicPage: 'ytmusic-player-page',
+      musicNext: 'ytmusic-player-page .next-button, ytmusic-player-bar .next-button',
+      musicPromo: 'ytmusic-mealbar-promo-renderer',
+      musicStill: 'ytmusic-you-there-renderer',
+      musicBar: 'ytmusic-player-bar',
+      musicQueue: 'ytmusic-player-queue-item',
+      musicRow: 'ytmusic-responsive-list-item-renderer, ytmusic-two-row-item-renderer',
+      musicArtist: 'a[href*="channel/"], a[href*="browse/UC"]'
+    };
+    try {
+      const got = JSON.parse(localStorage.getItem('krRules')), text = s => typeof s === 'string' && s.length > 0 && s.length < 600;
+      if (got && got.v > base.v) for (const k of Object.keys(base)) {
+        const x = got[k];
+        if (Array.isArray(base[k])) { if (Array.isArray(x) && x.length && x.length < 40 && x.every(text)) base[k] = x; continue; }
+        if (typeof x !== typeof base[k] || (k !== 'v' && !text(x))) continue;
+        if (k !== 'v' && k !== 'reelAd') document.createDocumentFragment().querySelector(x);   // 쓸 수 없는 선택자면 여기서 오류 → 그 뒤는 기본값
+        base[k] = x;
+      }
+    } catch (e) {}
+    return base;
+  })();
+  // <<< 공통 코드 yt-rules
+
   // 영상 주소는 web-page가 찾아 <html data-kw-media>에 적어 둠 (iframe 안 플레이어는 postMessage로 전달)
   // 받은 조각은 이 사이트의 저장 공간(IndexedDB)에 차곡차곡 쌓음 → 메모리를 적게 쓰고, 중간에 끊겨도 이어받기
   // 다 받으면 조각을 한 파일로 묶어 '파일에 저장'(파일 앱 → 다운로드) 또는 '공유'(사진 앱에 저장 등)
   const ROOT = document.documentElement;
-  const VERSION = '2026.12.24.3';
+  const VERSION = '2026.12.25.1';
   ROOT.dataset.kwVerSave = VERSION;   // web-main ⚙ '업데이트 확인'용
   const MAX_PARALLEL = 8, MIN_PARALLEL = 2;   // 동시에 받는 조각 수 (서버가 버거워하면 줄이고, 잘 되면 다시 늘림)
   const CHUNK = 4 << 20;                 // 일반 영상 파일은 4MB씩
@@ -48,7 +89,9 @@
       r.onsuccess = () => res(r.result);
       r.onerror = () => { opening = null; rej(r.error); };
     }));
-    const tx = (store, mode, fn) => open().then(d => new Promise((res, rej) => {
+    // iPhone은 가끔 저장 공간과의 연결을 끊음(다른 앱에 다녀온 뒤 등) → 다시 연결해 한 번 더
+    const tx = (store, mode, fn) => once(store, mode, fn).catch(e => { if (!/InvalidState|connection|closing|lost/i.test(e.name + e.message)) throw e; opening = null; return sleep(200).then(() => once(store, mode, fn)); });
+    const once = (store, mode, fn) => open().then(d => new Promise((res, rej) => {
       const t = d.transaction(store, mode), req = fn(t.objectStore(store));
       let out;
       if (req) req.onsuccess = () => { out = req.result; };
@@ -643,7 +686,7 @@
     while (new TextEncoder().encode(t).length > 200) t = t.slice(0, -1);   // 파일 이름 한도 255바이트 (한글 1자 = 3바이트)
     return t.trim();
   };
-  const ext = j => (j.fmt === 'ts' ? '.ts' : j.fmt === 'webm' ? '.webm' : j.audioOnly ? '.m4a' : '.mp4');
+  const ext = j => (j.fmt === 'zip' ? '.zip' : j.fmt === 'ts' ? '.ts' : j.fmt === 'webm' ? '.webm' : j.audioOnly ? '.m4a' : '.mp4');
   const mime = j => (j.fmt === 'ts' ? 'video/mp2t' : j.fmt === 'webm' ? 'video/webm' : j.audioOnly ? 'audio/mp4' : 'video/mp4');
   const fileName = j => j.name + ext(j);
   const save = j => { if (j.removed) return Promise.resolve(); j.at = Date.now(); return DB.putJob(Object.assign({}, j)).catch(() => {}); };
@@ -843,7 +886,7 @@
     clearTimeout(siteTimer);
     siteTimer = setTimeout(async () => {
       const js = await DB.jobs().catch(() => []);
-      const bytes = js.reduce((a, j) => a + (j.bytes || 0), 0);
+      const bytes = js.reduce((a, j) => a + (j.kind === 'list' ? 0 : j.bytes || 0), 0);
       const sites = await gmJson('saveSites', {});
       if (bytes) sites[location.origin] = { bytes, at: Date.now() }; else delete sites[location.origin];
       gmSetV('saveSites', JSON.stringify(sites));
@@ -855,7 +898,7 @@
   const progress = j => (j.phase ? j.phase : j.kind === 'yt' ? j.prog || 0 : j.kind === 'hls' ? j.done / j.total : j.total ? j.bytes / j.total : 0);
   const start = async j => {
     if (running.has(j.id) || j.removed) return;
-    if (j.kind === 'yt' && (!ytSave || ytSave.id !== j.id)) return ytOpen(j);   // 받기 전용 화면을 엶
+    if (j.kind === 'yt' && !(ytSave && ytSave.id === j.id) && !(frame && frame.id === j.id)) return ytOpen(j);   // 받기 전용 화면을 엶
     if (running.size) { j.state = 'queue'; await save(j); refresh(); return; }
     j.state = 'run'; j.err = ''; j.needUrl = false; waitUrl.delete(j.id);
     running.set(j.id, { j, t0: Date.now(), b0: j.bytes });
@@ -875,8 +918,9 @@
       }
     }
     running.delete(j.id);
-    if (!running.size) wake(false);
+    if (!running.size && !going) wake(false);
     await save(j);
+    if (j.batch) return ytSave && ytSave.list ? pageNext(j) : undefined;       // 여러 곡 받기의 한 곡: 저장은 다 모은 뒤 한 번에
     if (j.state === 'done') {
       // 받기 시작할 때 페이지 제목이 아직 준비되지 않았던 경우: 같은 페이지면 지금 제목으로 다시 이름 붙임
       if (j.kind !== 'yt' && j.page === location.href && !j.audioOnly && /무료\s*다시보기|영화,\s*드라마/.test(j.name)) { j.name = videoTitle(); await save(j); }
@@ -903,6 +947,7 @@
   const pause = j => { j.state = 'pause'; save(j); refresh(); startNext(); };
   const remove = async j => {
     j.state = 'pause'; j.removed = true;
+    if (j.kind === 'list') for (const k of await DB.jobs().catch(() => [])) if (k.batch === j.id) await remove(k);
     running.delete(j.id);
     blobs.delete(j.id);
     await DB.delParts(j.id).catch(() => {});
@@ -916,14 +961,14 @@
   //  · 파일 앱(소리·음악은 항상): 화면이 보일 때 자동으로 저장 → 10분 뒤 임시 파일 자동 삭제
   const saving = new Set();
   const afterDone = async () => {
-    const js = await DB.jobs().catch(() => []);
+    const js = (await DB.jobs().catch(() => [])).map(j => (listView && listView.L.id === j.id ? listView.L : j));      // (화면에 보이는 목록은 그 자체를 고쳐야 '저장했습니다'로 바뀜)
     for (const j of js) {
-      if (j.state !== 'done' || saving.has(j.id)) continue;
+      if (j.state !== 'done' || j.batch || saving.has(j.id) || (listView && listView.L.id === j.id && j.savedAt)) continue;
       if (!j.savedAt && !j.byHand && (SS.saveTo === 'files' || j.audioOnly) && SS.autoSave && visible()) { saving.add(j.id); await saveToFiles(j, true).catch(() => {}); saving.delete(j.id); }
       else if (!j.savedAt && j.sharedAt && Date.now() - j.sharedAt > 864e5) await remove(j);
       else if (j.savedAt && SS.autoClean && Date.now() - j.savedAt > CLEAN_MS) await remove(j);
     }
-    doneBar(js.filter(j => j.state === 'done' && !j.savedAt && (SS.saveTo === 'photos' || j.audioOnly || j.byHand)));
+    doneBar(js.filter(j => j.state === 'done' && !j.batch && j.kind !== 'list' && !j.savedAt && (SS.saveTo === 'photos' || j.audioOnly || j.byHand)));
   };
   // 사진 앱 저장: 웹페이지는 사진 앱에 직접 넣을 수 없어 iPhone 공유 화면의 '비디오 저장'을 씀 (손가락 탭이 있어야 열림)
   //  → 다 받으면 화면 아래에 '📷 사진 앱에 저장' 한 줄. 누르고 '비디오 저장'을 고르면 끝, 임시 파일은 바로 지움
@@ -961,6 +1006,7 @@
       if (running.has(j.id)) continue;
       // 예전 버전이 받다 만 작업은 저장 방식이 달라 처음부터 다시 (다 받은 것은 그대로 저장 가능)
       if (j.kind === 'hls' && j.ver !== 2 && j.state !== 'done') { await DB.delParts(j.id); Object.assign(j, { ver: 2, done: 0, bytes: 0, fmt: '', maps: j.map ? [j.map] : [] }); if (j.map) j.segs.forEach(x => { x.m = 0; }); await save(j); }
+      if (j.batch && !js.some(k => k.id === j.batch)) { await remove(j); continue; }      // 목록이 지워진 곡
       if (j.created < cleanAt || (j.state !== 'done' && Date.now() - (j.at || j.created) > STALE_MS)) await remove(j);
     }
     noteSite();
@@ -1094,8 +1140,10 @@
   let ytSave = YT ? (() => {
     try { const s = JSON.parse(sessionStorage.getItem('krSave')); return s && s.vid && location.href.includes(s.vid) ? s : null; } catch (e) { return null; }
   })() : null;
-  const ytCap = () => { try { return JSON.parse(ROOT.dataset.krCap) || {}; } catch (e) { return {}; } };
-  const ytCmd = c => { ROOT.dataset.krCapCmd = c; document.dispatchEvent(new Event('kr-cap-cmd')); };
+  let frame = null;                    // 여러 곡 받기: 지금 곡을 받는 작은 창 { id, el, dead }
+  const capDoc = () => (frame ? frame.el.contentDocument : document);
+  const ytCap = () => { try { return JSON.parse(capDoc().documentElement.dataset.krCap) || {}; } catch (e) { return {}; } };
+  const ytCmd = c => { try { capDoc().documentElement.dataset.krCapCmd = c; capDoc().dispatchEvent(new Event('kr-cap-cmd', { bubbles: true })); } catch (e) {} };
   const ytJob = (c, v) => ({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), src: c.u, page: location.href, created: Date.now(), done: 0, bytes: 0,
     state: 'pause', kind: 'yt', ver: 2, vid: c.vid, name: cleanName(c.name) || c.vid, h: v ? v.h : 0, vh: v ? v.h : 0, bw: v ? v.bw : 0, dur: c.dur, segs: [], maps: [], total: 0 });
   const YTM = location.hostname.startsWith('music.');
@@ -1112,7 +1160,7 @@
     j.state = 'run'; j.err = '';
     await save(j);
     const h = j.audioOnly ? 144 : j.h || 1080;
-    sessionStorage.setItem('krSave', JSON.stringify({ id: j.id, vid: j.vid, q: h, audio: !!j.audioOnly, bytes: j.bytes || 0, dur: j.dur || 0, at: ytSave ? ytSave.at : +ROOT.dataset.krT || 0, back: back || (ytSave ? ytSave.back : location.href) }));
+    sessionStorage.setItem('krSave', JSON.stringify({ id: j.id, vid: j.vid, q: h, audio: !!j.audioOnly, bytes: j.bytes || 0, dur: j.dur || 0, at: ytSave ? ytSave.at : +ROOT.dataset.krT || 0, back: back || (ytSave ? ytSave.back : location.href), list: j.batch || '' }));
     // 처음부터 그 화질로 시작하게 (평소 화질은 돌아갔을 때 yt-main이 다시 맞춤)
     try { localStorage.setItem('yt-player-quality', JSON.stringify({ data: JSON.stringify({ quality: h, previousQuality: h }), expiration: Date.now() + 864e5, creation: Date.now() })); } catch (e) {}
     const list = YTM && new URLSearchParams(location.search).get('list');   // 음악: 듣던 재생목록을 그대로 (돌아왔을 때 다음 곡이 이어지게)
@@ -1164,11 +1212,11 @@
     return o;
   };
   // 끝: 페이지를 옮기지 않고 받기 화면만 걷어 냄 → 보던 영상 화면 그대로 (Safari가 저장 중이어도 끊기지 않음)
-  const ytEnd = () => {
+  const ytEnd = stay => {
     if (!ytSave) return;
     const back = ytSave.back, box = document.getElementById('kw-yt');
     sessionStorage.removeItem('krSave'); sessionStorage.removeItem(SAVING);
-    if (away(back)) return location.replace(back);
+    if (away(back) || (ytSave.list && !stay)) return location.replace(back);
     ytSave = null;
     if (box) box.remove();
     document.dispatchEvent(new Event('kr-save-end'));
@@ -1184,11 +1232,11 @@
     for (;;) {
       if (j.state !== 'run') { ytCmd('stop'); return; }
       c = ytCap();
-      if (c.id !== j.id) { if (Date.now() - t0 > 8000) throw new Error('YT Page 스크립트가 없거나 예전 버전 → 두 파일(yt-page, web-save)을 모두 새 버전으로'); }
+      if (c.id !== j.id) { if (frame && Date.now() - t0 > (frame.hop ? 6000 : 25000)) { frame.dead = frame.hop ? 'hop' : true; throw new Error('작은 창이 열리지 않음'); } if (!frame && Date.now() - t0 > 8000) throw new Error('YT Page 스크립트가 없거나 예전 버전 → 두 파일(yt-page, web-save)을 모두 새 버전으로'); }
       else {
         j.bytes = c.bytes || j.bytes; j.prog = c.p;
         if (c.st === 'err') {
-          if (YTM && !/멈춤|DRM|저장 공간|실시간/.test(c.msg)) { await ytHandOff(j); await sleep(20000); }
+          if (YTM && !j.batch && !/멈춤|DRM|저장 공간|실시간/.test(c.msg)) { await ytHandOff(j); await sleep(20000); }
           throw new Error(c.msg);
         }
         if (c.st === 'url') return ytByUrl(j, c);
@@ -1197,6 +1245,7 @@
       await sleep(400);
     }
     j.dur = c.dur; j.h = c.q || j.h; j.keys = [c.v, c.a].filter(Boolean);
+    if (j.batch && c.info && c.info.vid === j.vid) { const t = songTags(c.info, c.info.title || j.name); j.tags = t.album ? t : { title: j.tags.title || t.title, artist: j.tags.artist || t.artist, album: j.tags.album }; }   // 앨범·연도까지
     await finishHls(j);
   };
   // 받은 조각 → 합치기에 넘길 목록 (영상 먼저, 소리는 따로 온 소리로). 겹치는 조각은 하나만
@@ -1245,7 +1294,7 @@
     if (!hs.length) hs = [1080, 720, 480, 360];
     const c = { t: 'yt', u: 'yt:' + vid, vid, name, dur, snd: i.snd || 0, music: !!i.music, tags: songTags(i, name), art: (i.song && i.song.art) || '' }, bw = n => (n && dur ? (n + (i.snd || 0)) * 8 / dur : 0);
     const p = { yt: true, master: true, dur, variants: YTM ? [] : hs.filter(h => h >= 360 || hs.length < 3).map(h => ({ u: '', h, bw: bw(by[h]) })) };
-    const js = (await DB.jobs().catch(() => [])).filter(j => j.kind === 'yt' && j.vid === vid), old = js.filter(j => j.state !== 'done').pop(), got = js.filter(j => j.state === 'done').pop();
+    const js = (await DB.jobs().catch(() => [])).filter(j => j.kind === 'yt' && j.vid === vid && !j.batch), old = js.filter(j => j.state !== 'done').pop(), got = js.filter(j => j.state === 'done').pop();
     qualitySheet(c, p, false);
     if (got) {                                             // 방금 받은 것: 파일이 안 보이면 저장할 곳을 직접 고름
       prepare(got).catch(() => {});
@@ -1253,6 +1302,7 @@
       b.style.cssText += 'width:100%;padding:13px;font-size:15px;text-align:left;margin-top:10px;';
       document.querySelector('#kw-savepick > div').append(b);
     }
+    if (YTM && multiOn()) document.querySelector('#kw-savepick > div').append(Object.assign(wideBtn('🎶 여러 곡 고르기', () => { document.getElementById('kw-savepick').remove(); pickSongs(true).catch(e => toast('곡 목록을 읽지 못함: ' + e.message)); }), { style: BTN + WIDE + 'text-align:left;margin-top:10px' }));
     if (old) {
       const b = btn(`▶ 받던 것 이어받기 · ${old.audioOnly ? '음악' : (old.h || 1080) + 'p'} · ${Math.floor(progress(old) * 100)}%`, () => { document.getElementById('kw-savepick').remove(); start(old); }, '#30d158');
       b.style.cssText += 'width:100%;padding:13px;font-size:16px;text-align:left;margin-top:10px;';
@@ -1280,7 +1330,8 @@
     const box = $('position:fixed;left:0;right:0;top:38vh;bottom:0;z-index:2147483646;overflow:auto;background:#1c1c1e;color:#fff;border-radius:16px 16px 0 0;padding:18px 16px calc(150px + env(safe-area-inset-bottom));font:14px -apple-system,sans-serif;text-align:left',
       $('color:#30d158;font:700 13px -apple-system,sans-serif;margin-bottom:6px', `⬇ YouTube ${ytSave.audio ? '음악' : '영상'} 받기`), name, info, bar, note, acts);
     box.id = 'kw-yt';
-    let shape = '', t0 = 0, p0 = 0, leaving = false;
+    let shape = '', t0 = 0, p0 = 0, leaving = false, nth = '';
+    if (ytSave.list) DB.jobs().then(js => { const L = js.find(x => x.id === ytSave.list); if (L) nth = `${L.songs.filter(x => x.st === 'done').length + 1}/${L.songs.length}`; }).catch(() => {});
     const big = (t, fn, bg) => { const b = btn(t, fn, bg); b.style.cssText += 'width:100%;padding:13px;font-size:16px;'; return b; };
     const paint = async () => {
       if (!document.body || !ytSave) return;
@@ -1288,7 +1339,7 @@
       const j = (running.get(ytSave.id) || {}).j || (await DB.jobs().catch(() => [])).find(x => x.id === ytSave.id), c = ytCap();
       const st = !j ? 'gone' : j.state === 'run' ? (j.phase ? 'merge' : c.tap ? 'tap' : 'run') : j.state;
       const pr = !j || j.state === 'done' ? 1 : progress(j);
-      if (j) name.textContent = j.name;
+      if (j) name.textContent = (ytSave.list && nth ? `[${nth}] ` : '') + j.name;
       if (st === 'run' && pr > 0 && (!t0 || pr < p0)) { t0 = Date.now(); p0 = pr; }
       const spent = (Date.now() - t0) / 1000, left = t0 && spent > 4 && pr > p0 ? (1 - pr) * spent / (pr - p0) : 0, q = j && (j.audioOnly ? '음악' : (j.h || 1080) + 'p');
       info.textContent = { gone: '저장을 마쳤습니다', done: j && `✓ 다 받았습니다 · ${q} · ${MB(j.bytes)} · ${fmtT(j.dur)}`, error: j && '⚠ ' + j.err, pause: '멈춤', queue: '준비 중…',
@@ -1308,12 +1359,341 @@
         st === 'tap' ? big('▶ 받기 시작', () => ytCmd('play'), '#0a84ff') : null,
         st === 'done' && !files ? big(j.byHand ? '📁 저장하기' : '📷 사진 앱에 저장', async () => { if (await share(j)) ytEnd(); }, '#0a84ff') : null,
         st === 'error' || st === 'pause' ? big('다시 시도 (이어받기)', async () => { await ytOpen(j); }, '#0a84ff') : null,
-        st === 'run' || st === 'tap' || st === 'error' || st === 'pause' ? big('취소하고 지우기', async () => { ytCmd('stop'); await remove(j); ytEnd(); }, '#5a1f1f') : null,
+        !ytSave.list && (st === 'run' || st === 'tap' || st === 'error' || st === 'pause') ? big('취소하고 지우기', async () => { ytCmd('stop'); await remove(j); ytEnd(); }, '#5a1f1f') : null,
         big('◀ YouTube로 돌아가기', async () => { if (j && j.state === 'run') { j.state = 'pause'; ytCmd('stop'); await save(j); } ytEnd(); })].filter(Boolean));
     };
     const loop = () => paint().catch(() => {}).then(() => { if (ytSave) setTimeout(loop, 400); });
     loop();
   };
+
+  // ================= 6-6. YouTube Music: 여러 곡 한꺼번에 받기 =================
+  // 목록 화면의 [⬇ 여러 곡 받기] → 곡 고르기 (재생목록·앨범은 모두 골라져 있음) → 한 곡씩 차례로 받음 → 한 파일(zip)로 저장, 누르면 곡이 든 폴더가 됨
+  // YouTube가 바뀌어도 되도록 단계마다 다른 길을 둠:
+  //   · 곡 읽기: 화면의 링크 주소(watch?v=…)만 봄. 화면 부품 이름은 쓰지 않음 → 링크가 없어지면 부품이 쥔 자료에서 읽음 (yt-page 'songs')
+  //   · 받기: 목록 화면을 둔 채 작은 창(iframe)에서 한 곡씩 — 화면이 바뀌지 않아 iPhone이 화면을 끄지 않음 → 창이 막히면 한 곡씩 화면을 옮겨 가며 받음
+  //   · 한 곡이 안 되면 건너뛰고 끝에 한 번 더. 받은 곡은 폰에 남아 있어 언제든 이어받음
+  // 끄기: ⚙ '여러 곡 한꺼번에 받기' (localStorage krSet.multi). 끄면 이 부분은 아무 일도 하지 않음
+  const multiOn = () => { try { return JSON.parse(localStorage.getItem('krSet')).multi !== false; } catch (e) { return true; } };
+  const MAX_SONGS = 300, BYPAGE = 'kwByPage';      // BYPAGE: 작은 창이 듣지 않는 기기로 기억 (3일)
+  let going = null, listView = null, lastSongs = { key: '', n: 0 };
+  const note = o => { const t = JSON.stringify(o); if (ROOT.dataset.kwSongs !== t) ROOT.dataset.kwSongs = t; };      // ⚙ 작동 상태
+  const sec = t => (t || '').split(':').reduce((a, x) => a * 60 + +x, 0);
+
+  // ----- 곡 읽기 -----
+  const vidOf = h => (/[?&]v=([\w-]{11})(?![\w-])/.exec(h) || /\/(?:watch|song|track)\/([\w-]{11})(?![\w-])/.exec(h) || [])[1];
+  const listOf = h => (/[?&]list=([\w-]+)/.exec(h) || [])[1] || '';
+  const songLinks = () => {
+    const out = `${RULES.musicPage}, ${RULES.musicBar}`;                    // 재생 화면·아래 작은 재생기 안의 링크는 목록이 아님
+    return [...document.querySelectorAll('a[href*="v="], a[href*="/watch/"], a[href*="/song/"], a[href*="/track/"]')].filter(a => vidOf(a.href) && a.getClientRects().length && !a.closest(out));
+  };
+  const pageCmd = (c, arg) => { ROOT.dataset.krArg = arg || ''; ROOT.dataset.krCmd = c; document.dispatchEvent(new Event('kr-cmd')); };
+  const fromData = where => { ROOT.dataset.krSongs = ''; pageCmd('songs', where); try { return JSON.parse(ROOT.dataset.krSongs) || []; } catch (e) { return []; } };
+  const shownText = e => (e && e.getClientRects().length ? e.textContent.trim().replace(/\s+/g, ' ') : '');
+  // → { name, main: 한 재생목록인지, songs: [{ vid, title, artist, dur(초), g: 묶음 이름 }] }
+  const readSongs = player => {
+    const links = songLinks(), here = listOf(location.href), ids = new Map();
+    links.forEach(a => { const v = vidOf(a.href); if (!ids.has(v)) ids.set(v, { as: [], list: listOf(a.href) }); ids.get(v).as.push(a); });
+    // 이 화면의 재생목록: 주소에 적힌 것, 없으면 곡 대부분이 함께 가리키는 것 (앨범 화면)
+    const by = {}; ids.forEach(x => { if (x.list) by[x.list] = (by[x.list] || 0) + 1; });
+    const top = Object.keys(by).sort((a, b) => by[b] - by[a])[0], main = by[here] ? here : top && by[top] > 2 && by[top] >= ids.size * 0.6 ? top : '';
+    if (player && !main) {                                                  // 재생 화면에서 연 경우: 지금 재생 대기열
+      const q = fromData('queue');
+      if (q.length > 1) return { name: '재생 대기열', main: !!here && !/^RD(?!CLAK)/.test(here), how: '대기열', songs: q.map(s => Object.assign(s, { dur: sec(s.dur), g: s.g ? '이어지는 추천곡' : '재생 대기열' })) };
+    }
+    // 한 곡의 칸 = 그 곡의 링크만 들어 있는 가장 큰 상자
+    const own = new Map();
+    links.forEach(a => { const v = vidOf(a.href); for (let e = a; e && e !== document.body; e = e.parentElement) { const o = own.get(e); if (o === undefined) own.set(e, v); else if (o !== v) own.set(e, ''); } });
+    const heads = [...document.querySelectorAll('h1, h2, h3, [role="heading"]')].filter(h => shownText(h) && !h.closest(RULES.musicPage)), title = new Map();
+    const headOf = box => {                                                 // 묶음 이름 = 그 상자 바로 앞에 있는 제목 글
+      if (!title.has(box)) title.set(box, shownText(heads.filter(h => h.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).pop()));
+      return title.get(box);
+    };
+    const songs = [];
+    ids.forEach((x, vid) => {
+      if (main && x.list !== main) return;
+      let row = x.as[0]; while (row.parentElement && own.get(row.parentElement) === vid) row = row.parentElement;
+      const bits = (row.innerText || '').split(/\n|\s•\s|•/).map(t => t.trim()).filter(Boolean), dur = bits.find(t => /^\d{1,2}(:\d\d){1,2}$/.test(t)) || '';
+      const name = x.as.map(a => a.textContent.trim()).find(Boolean) || bits.find(t => t !== dur && !/^\d+$/.test(t)) || x.as[0].title || x.as[0].getAttribute('aria-label') || '';
+      const who = [...row.querySelectorAll(RULES.musicArtist)].map(a => a.textContent.trim()).filter(Boolean).join(', ') ||
+        bits.find(t => t !== name && t !== dur && !/^\d+$|^E$|조회수|재생$|좋아요|\bviews?\b|\bplays?\b|^(노래|동영상|song|video)$/i.test(t)) || '';
+      songs.push({ vid, title: name.replace(/\s+/g, ' ') || vid, artist: who, dur: sec(dur), g: main ? '' : headOf(row.parentElement) });
+    });
+    if (songs.length < 2) {                                                 // 링크에서 읽지 못함 → 부품이 쥔 자료에서
+      const d = fromData('page').map(s => Object.assign(s, { dur: sec(s.dur), g: '' }));
+      if (d.length > songs.length) return { name: shownText(heads[0]) || '여러 곡', main: !!here, how: '자료에서 읽음', songs: d };
+    }
+    const h1 = heads.find(h => h.localName === 'h1');
+    return { name: (main && (shownText(h1) || document.title.replace(/\s*[|–-]\s*YouTube Music\s*$/, ''))) || 'YouTube Music', main: !!main, album: /^OLAK/.test(main), how: '', songs };
+  };
+  // 긴 재생목록은 아래로 내려야 다음 곡들이 나타남 → 끝까지 내려 모두 읽고 제자리로
+  const readAll = async (r, alive, more) => {
+    const y = window.scrollY, dy = document.scrollingElement;
+    for (let still = 0, n = r.songs.length; still < 3 && alive() && n < MAX_SONGS;) {
+      window.scrollTo(0, dy.scrollHeight); await sleep(700);
+      const x = readSongs(); if (x.songs.length > n) { n = x.songs.length; still = 0; if (alive()) more(x.songs); } else still++;
+    }
+    window.scrollTo(0, y);
+  };
+  const gotIds = async () => new Set(await gmJson('ytGot', []));
+  const gotSong = async vids => { const s = await gotIds(); vids.forEach(v => { s.delete(v); s.add(v); }); gmSetV('ytGot', JSON.stringify([...s].slice(-3000))); };
+
+  // ----- 곡 고르기 창 -----
+  const WIDE = 'width:100%;padding:13px;font-size:16px;';
+  const wideBtn = (t, fn, bg) => { const b = btn(t, fn, bg); b.style.cssText += WIDE; return b; };
+  const pickSongs = async player => {
+    const r = readSongs(player);
+    if (r.songs.length < 1) return toast('이 화면에서 곡을 찾지 못함 → 재생목록이나 앨범을 연 뒤 누르세요');
+    const got = await gotIds(), chosen = new Set(), seen = new Set(), marks = new Map(), groups = new Map();
+    let reading = false;
+    const sum = mk('div', 'color:#aaa;font-size:13px;margin-top:2px'), box = mk('div', 'flex:1;overflow:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;margin:8px -16px 0;padding:0 16px');
+    const goBtn = wideBtn('', async () => {
+      const songs = all.filter(s => chosen.has(s.vid)); if (!songs.length) return;
+      wake(true);                                                          // 누른 순간에 부탁해야 iPhone이 화면을 켜 둠
+      const secs = songs.reduce((a, s) => a + (s.dur || 240), 0);
+      if (!(await roomFor(secs * 16500 * 2))) return;
+      wrap.remove();
+      const day = new Date(), name = cleanName(r.main ? r.name : `YouTube Music ${day.getMonth() + 1}월 ${day.getDate()}일`) || 'YouTube Music';
+      runList({ id: 'list' + Date.now().toString(36), kind: 'list', src: 'list', audioOnly: true, fmt: 'zip', name, page: location.href, created: Date.now(), state: 'run', bytes: 0, album: r.album ? r.name : '',
+        songs: songs.map(s => ({ vid: s.vid, title: s.title, artist: s.artist, dur: s.dur, st: 'wait' })) });
+    }, '#0a84ff');
+    const all = [];
+    const ring = on => `flex:none;width:24px;height:24px;border-radius:12px;box-sizing:border-box;text-align:center;font:700 15px/${on ? 24 : 20}px -apple-system,sans-serif;color:#fff;` + (on ? 'background:#0a84ff' : 'border:2px solid #666');
+    const paint = () => {
+      const n = chosen.size, pick = all.filter(s => chosen.has(s.vid)), secs = pick.reduce((a, s) => a + (s.dur || 240), 0);
+      marks.forEach((m, v) => { const on = chosen.has(v); m.style.cssText = ring(on); m.textContent = on ? '✓' : ''; });
+      groups.forEach(g => { const on = g.songs.every(s => chosen.has(s.vid)); g.b.textContent = on ? '모두 해제' : '모두 선택'; });
+      sum.textContent = `${all.length}곡${reading ? ' (더 읽는 중…)' : ''}${n ? ` · 약 ${MB(secs * 16500)}` : ''}`;
+      goBtn.textContent = n ? `⬇ ${n}곡 받기` : '받을 곡을 고르세요'; goBtn.disabled = !n; goBtn.style.opacity = n ? 1 : 0.5;
+    };
+    const add = songs => {
+      songs.filter(s => !seen.has(s.vid)).slice(0, MAX_SONGS - all.length).forEach(s => {
+        seen.add(s.vid); all.push(s);
+        if (!groups.has(s.g)) {
+          const g = { songs: [], b: null }; groups.set(s.g, g);
+          g.b = btn('', () => { const on = g.songs.every(x => chosen.has(x.vid)); g.songs.forEach(x => (on ? chosen.delete(x.vid) : chosen.add(x.vid))); paint(); });
+          g.el = mk('div', '', mk('div', 'position:sticky;top:0;background:#1c1c1e;display:flex;align-items:center;gap:8px;padding:8px 0', mk('div', 'flex:1;font:700 15px -apple-system,sans-serif', s.g || '곡 목록'), g.b));
+          box.append(g.el);
+        }
+        const g = groups.get(s.g), m = mk('div', ''), have = got.has(s.vid); g.songs.push(s); marks.set(s.vid, m);
+        if (r.main && !have) chosen.add(s.vid);                            // 재생목록: 아직 받지 않은 곡은 처음부터 골라 둠
+        const line = mk('div', 'display:flex;align-items:center;gap:12px;padding:9px 0;border-top:1px solid #333;cursor:pointer', m, mk('div', 'flex:1;min-width:0',
+          mk('div', 'font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis', s.title),
+          mk('div', 'color:#999;font-size:12px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis', [have ? '✓ 받은 곡' : '', s.artist, s.dur ? fmtT(s.dur) : ''].filter(Boolean).join(' · '))));
+        line.dataset.vid = s.vid;
+        line.addEventListener('click', () => { if (chosen.has(s.vid)) chosen.delete(s.vid); else chosen.add(s.vid); paint(); });
+        g.el.append(line);
+      });
+      paint();
+    };
+    const wrap = mk('div', 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.5)', mk('div', 'position:absolute;left:0;right:0;bottom:0;height:82vh;display:flex;flex-direction:column;background:#1c1c1e;color:#fff;border-radius:16px 16px 0 0;' +
+      'padding:16px 16px calc(14px + env(safe-area-inset-bottom));font:14px -apple-system,sans-serif;text-align:left;box-sizing:border-box',
+      mk('div', 'display:flex;align-items:center;gap:8px', mk('div', 'flex:1;min-width:0;font:700 17px -apple-system,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis', r.main ? r.name : '받을 곡 고르기'), btn('닫기', () => wrap.remove())),
+      sum, box, mk('div', 'padding-top:10px', goBtn)));
+    wrap.id = 'kw-songs';
+    wrap.addEventListener('click', e => { e.stopPropagation(); if (e.target === wrap) wrap.remove(); });
+    document.body.append(wrap);
+    add(r.songs);
+    if (r.main && !player) { reading = true; paint(); await readAll(r, () => wrap.isConnected && !going, add); reading = false; paint(); }
+  };
+
+  // ----- 받기 -----
+  const nextSong = L => L.songs.find(s => s.st === 'wait') || L.songs.find(s => s.st === 'err' && !s.no && s.tries < 2);
+  const songJob = async (L, s) => {
+    const old = s.job && (await DB.jobs().catch(() => [])).find(x => x.id === s.job && x.state !== 'done');
+    if (old) return Object.assign(old, { state: 'pause', err: '' });
+    const j = Object.assign(ytJob({ u: '', vid: s.vid, name: s.title, dur: s.dur }, null), { src: 'yt:' + s.vid + '#list', audioOnly: true, batch: L.id, tags: { title: s.title, artist: s.artist, album: L.album || '' } });
+    s.job = j.id;
+    return j;
+  };
+  const openFrame = j => {
+    const S = JSON.stringify({ id: j.id, vid: j.vid, q: 144, audio: true, bytes: j.bytes || 0, dur: j.dur || 0, at: 0 });
+    if (frame && !going.noHop && frame.uses++ < 12) try {                                  // 열려 있는 창에 다음 곡을 시킴 (가끔은 새로 열어 메모리를 비움)
+      const d = frame.el.contentDocument;
+      frame.id = j.id; frame.hop = true; d.documentElement.dataset.krNext = S; d.dispatchEvent(new Event('kr-cap-next', { bubbles: true })); return;
+    } catch (e) {}
+    closeFrame();
+    const el = document.createElement('iframe');
+    el.name = 'krSave:' + S;
+    el.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:60vh;border:0;z-index:2147483640;pointer-events:none';     // 진행 화면 뒤에 놓임 (화면 밖에 두면 iPhone이 멈춤)
+    el.src = `${location.origin}/watch?v=${j.vid}&t=0`;
+    frame = { id: j.id, el, dead: false, uses: 1 };
+    document.body.append(el);
+  };
+  const closeFrame = () => { if (frame) frame.el.remove(); frame = null; };
+  // 한 곡이 끝난 뒤 정리: 받은 곡은 검사값(CRC)을 적어 두고, 안 된 곡은 이유를 남김
+  const settle = async (L, s, j) => {
+    if (j.state === 'done') {
+      const b = await prepare(j); blobs.delete(j.id);
+      s.size = b.size; s.crc = crc32(new Uint8Array(await b.arrayBuffer())); s.st = 'done'; s.err = ''; L.bad = 0;
+    } else if (L.state !== 'run' || j.state === 'pause') s.tries--;         // 사용자가 멈춘 것
+    else { s.st = 'err'; s.err = (j.err || '알 수 없는 오류').split(' [')[0]; s.no = /DRM|보호된|허락하지|실시간/.test(s.err); L.bad = (L.bad || 0) + (s.no ? 0 : 1); if (s.no || s.tries > 1) { s.no = true; await remove(j); } }
+    L.bytes = L.songs.reduce((a, x) => a + (x.size || 0), 0);
+    await save(L);
+  };
+  const toPage = (L, why) => { L.byPage = why; L.bad = 0; try { localStorage.setItem(BYPAGE, Date.now()); } catch (e) {} };
+  const runList = async L => {
+    if (going) return;
+    try { if (Date.now() - localStorage.getItem(BYPAGE) < 3 * 864e5) L.byPage = true; } catch (e) {}
+    going = L; L.state = 'run'; L.err = ''; L.bad = 0; L.t0 = Date.now(); L.n0 = L.songs.filter(s => s.st === 'done').length;
+    wake(true); pageCmd('pause'); await save(L); showList(L);
+    try { localStorage.setItem('yt-player-quality', JSON.stringify({ data: '{"quality":144,"previousQuality":144}', expiration: Date.now() + 864e5, creation: Date.now() })); } catch (e) {}
+    try {
+      for (let s; L.state === 'run' && (s = nextSong(L));) {
+        s.tries = (s.tries || 0) + 1; L.now = s.vid;
+        const j = await songJob(L, s); await save(L);
+        if (L.byPage) { ytSave = null; return void await ytOpen(j, L.page); }      // 작은 창을 쓸 수 없는 경우: 화면을 옮겨 가며 받음
+        openFrame(j); await start(j);
+        const dead = frame && frame.dead; if (dead || j.state !== 'done') closeFrame();
+        if (dead === 'hop') { s.tries--; L.noHop = true; continue; }           // 같은 창에서 다음 곡으로 넘어가지 않음 → 곡마다 새 창으로
+        if (dead) { s.tries--; if ((L.dead = (L.dead || 0) + 1) > 1) toPage(L, '작은 창이 열리지 않음'); continue; }
+        await settle(L, s, j);
+        if (s.st === 'err' && !s.no && !L.songs.some(x => x.st === 'done')) { toPage(L, s.err); Object.assign(s, { st: 'wait', tries: 0 }); continue; }      // 작은 창에서 한 곡도 못 받음 → 한 곡 받기와 같은 방법으로
+        if (L.bad >= 4) { L.state = 'pause'; L.err = 'YouTube가 잠시 막은 것 같음 → 몇 분 뒤 이어받기를 누르세요'; }
+        await sleep(500);
+      }
+    } catch (e) { L.state = 'pause'; L.err = e.message || String(e); }
+    closeFrame(); try { localStorage.removeItem('yt-player-quality'); } catch (e) {}
+    await endList(L);
+    going = null; wake(false); refresh();
+  };
+  const endList = async L => {
+    if (L.state === 'run') {
+      const n = L.songs.filter(s => s.st === 'done').length;
+      L.state = n ? 'done' : 'pause'; if (n) addHistory(L); else L.err = L.err || '받은 곡이 없음';
+    }
+    await save(L); if (L.state === 'done') afterDone();
+  };
+  // 화면을 옮겨 가며 받는 경우: 한 곡이 끝날 때마다 (start의 끝에서 부름)
+  const pageNext = async j => {
+    const L = (await DB.jobs().catch(() => [])).find(x => x.id === ytSave.list), s = L && L.songs.find(x => x.job === j.id);
+    if (!s) return ytEnd();
+    if (j.state === 'pause') L.state = 'pause';
+    await settle(L, s, j);
+    if (L.bad >= 4) { L.state = 'pause'; L.err = 'YouTube가 잠시 막은 것 같음 → 몇 분 뒤 이어받기를 누르세요'; }
+    const n = L.state === 'run' && nextSong(L);
+    if (n) { n.tries = (n.tries || 0) + 1; const k = await songJob(L, n); await save(L); return ytOpen(k); }
+    await endList(L); showList(L); ytEnd(true);
+  };
+  const stopList = async L => { L.state = 'pause'; ytCmd('stop'); for (const r of running.values()) if (r.j.batch === L.id) r.j.state = 'pause'; await save(L); };
+
+  // ----- 한 파일(zip)로: 곡은 이미 압축된 소리라 그대로 이어 붙이고 이름표만 씀. 파일을 메모리에 올리지 않아 수백 곡도 됨 -----
+  let crcT = null;
+  const crc32 = u => {
+    if (!crcT) crcT = Uint32Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1; return n; });
+    let c = -1; for (let i = 0; i < u.length; i++) c = crcT[(c ^ u[i]) & 255] ^ (c >>> 8);
+    return (c ^ -1) >>> 0;
+  };
+  const songFiles = async L => {
+    const used = new Set(), out = [];
+    for (const s of L.songs.filter(x => x.st === 'done')) {
+      const base = cleanName(s.title) || s.vid; let n = base; for (let i = 2; used.has(n.toLowerCase()); i++) n = `${base} (${i})`;
+      used.add(n.toLowerCase());
+      const ps = await DB.parts(s.job + ':o'); if (ps.length) out.push({ s, name: n + '.m4a', blob: new Blob(ps, { type: 'audio/mp4' }) });
+    }
+    return out;
+  };
+  const zipOf = async L => {
+    const le = (...f) => { const b = new Uint8Array(f.reduce((a, [n]) => a + n, 0)); let o = 0; f.forEach(([n, v]) => { for (let i = 0; i < n; i++) b[o++] = Math.floor(v / 2 ** (8 * i)) & 255; }); return b; };
+    const d = new Date(), time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1), day = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+    const body = [], dir = []; let at = 0, dirLen = 0;
+    for (const { s, name, blob } of await songFiles(L)) {
+      const nm = new TextEncoder().encode(name), mid = [[2, 20], [2, 0x800], [2, 0], [2, time], [2, day], [4, s.crc], [4, blob.size], [4, blob.size], [2, nm.length], [2, 0]];   // 0x800 = 이름이 UTF-8 (한글)
+      const h = le([4, 0x04034b50], ...mid), c = le([4, 0x02014b50], [2, 20], ...mid, [2, 0], [2, 0], [2, 0], [4, 0], [4, at]);
+      body.push(h, nm, blob); dir.push(c, nm); at += h.length + nm.length + blob.size; dirLen += c.length + nm.length;
+    }
+    return new Blob([...body, ...dir, le([4, 0x06054b50], [2, 0], [2, 0], [2, dir.length / 2], [2, dir.length / 2], [4, dirLen], [4, at], [2, 0])], { type: 'application/zip' });
+  };
+
+  // ----- 진행 화면 -----
+  const showList = L => {
+    if (listView) listView.close();
+    const $ = (css, ...k) => mk('div', css, ...k);
+    const big = $('font:700 34px -apple-system,sans-serif;margin-top:14px'), fill = $('height:100%;width:0;background:#0a84ff;transition:width .4s'), now = $('margin-top:12px;font:600 15px/1.4 -apple-system,sans-serif'),
+      tip = $('color:#aaa;font-size:13px;line-height:1.55;margin-top:8px'), acts = $('display:flex;flex-direction:column;gap:8px;margin-top:16px'), lines = $('margin-top:18px');
+    const box = $('position:fixed;inset:0;z-index:2147483645;overflow:auto;overscroll-behavior:contain;background:#1c1c1e;color:#fff;padding:calc(18px + env(safe-area-inset-top)) 16px calc(40px + env(safe-area-inset-bottom));font:14px -apple-system,sans-serif;text-align:left;box-sizing:border-box',
+      $('color:#30d158;font:700 13px -apple-system,sans-serif', '⬇ 여러 곡 받기'), $('margin-top:4px;font:700 17px/1.4 -apple-system,sans-serif;word-break:break-all', L.name), big, $('height:8px;border-radius:4px;background:#444;margin-top:8px;overflow:hidden', fill), now, tip, acts, lines);
+    box.id = 'kw-list'; box.addEventListener('click', e => e.stopPropagation());
+    const row = new Map(L.songs.map(s => { const i = $('flex:none;width:20px;text-align:center'), t = $('flex:1;min-width:0;color:#ccc'); lines.append($('display:flex;gap:8px;padding:6px 0;border-top:1px solid #2c2c2e;font-size:13px', i, t)); return [s, [i, t]]; }));
+    let open = true, shape = '', files = null;
+    const close = () => { open = false; box.remove(); if (listView === view) listView = null; };
+    const leave = async () => {
+      close();
+      if (L.state === 'done' && L.savedAt) { L.savedAt = Date.now(); await save(L); }     // 이제부터 10분 뒤 임시 파일을 지움
+      if (L.byPage && L.state === 'done') location.replace(L.page);
+    };
+    const each = async () => { try { await navigator.share({ files }); L.savedAt = L.savedAt || Date.now(); L.saver = 2; await save(L); gotSong(L.songs.filter(s => s.st === 'done').map(s => s.vid)); } catch (e) { if (e.name !== 'AbortError') toast('저장 실패: ' + e.message); } };
+    const byHand = () => L.byHand || !SS.autoSave;                          // 지난번 자동 저장이 되지 않았음 → 직접 누름
+    const paint = () => {
+      const N = L.songs.length, ok = L.songs.filter(s => s.st === 'done').length, bad = L.songs.filter(s => s.st === 'err'), s = L.songs.find(x => x.vid === L.now), r = s && running.get(s.job), c = r ? ytCap() : {}, p = r ? (r.j.phase ? 0.95 : 0.9 * (r.j.prog || 0)) : 0;
+      const st = L.state === 'run' ? (c.tap ? 'tap' : 'run') : L.state, did = ok - L.n0 + p, spent = (Date.now() - L.t0) / 1000, left = L.state === 'run' && did >= 1 ? spent / did * (N - ok - p) : 0;
+      big.textContent = st === 'done' ? `✓ ${ok}곡` : `${ok} / ${N}곡`;
+      fill.style.width = (st === 'done' ? 100 : (ok + p) / N * 100) + '%'; fill.style.background = st === 'done' ? '#30d158' : st === 'run' ? '#0a84ff' : '#ff9f0a';
+      now.textContent = st === 'run' && s ? `${s.title} · ${c.ad ? '광고가 끝나기를 기다리는 중' : Math.floor(p * 100) + '%'}` : st === 'tap' ? 'iPhone이 자동 시작을 막았습니다 → 아래 버튼을 누르세요' : st === 'pause' ? (L.err ? '⚠ ' + L.err : '멈춤 — 받은 곡은 폰에 남아 있습니다') : st === 'done' ? `${MB(L.bytes)} · ${L.savedAt ? '저장했습니다 (Safari가 물으면 Download)' : byHand() ? '아직 저장하지 않음' : '저장하는 중…'}` : '';
+      tip.textContent = st === 'run' ? `${left ? `남은 시간 약 ${fmtT(left)} · ` : ''}화면을 켜 두세요. 중간에 닫혀도 이어받습니다.` :
+        st === 'done' ? `파일 앱 → Downloads → "${fileName(L)}"을 한 번 누르면 곡이 든 폴더가 생깁니다.${bad.length ? ` 받지 못한 ${bad.length}곡은 아래에 이유가 있습니다.` : ''}` : '';
+      row.forEach(([i, t], x) => { const on = L.state === 'run' && x.vid === L.now && x.st !== 'done', a = x.st === 'done' ? '✓' : x.st === 'err' ? '⚠' : on ? '⬇' : '·', b = x.title + (x.st === 'err' ? ' — ' + x.err : ''); if (i.textContent !== a) { i.textContent = a; i.style.color = { '✓': '#30d158', '⚠': '#ff9f0a', '⬇': '#0a84ff' }[a] || '#666'; } if (t.textContent !== b) t.textContent = b; });
+      const key = [st, ok > 0, !!files, bad.length, !!L.savedAt].join();
+      if (key === shape) return;
+      shape = key;
+      acts.replaceChildren(...[
+        st === 'tap' ? wideBtn('▶ 계속 받기', () => ytCmd('play'), '#0a84ff') : null,
+        st === 'run' || st === 'tap' ? wideBtn('멈춤', () => stopList(L)) : null,
+        st === 'pause' ? wideBtn('▶ 이어받기', () => { if (going) return toast('멈추는 중 → 잠시 뒤 다시 누르세요'); L.songs.forEach(x => { if (x.st === 'err') Object.assign(x, { st: 'wait', tries: 0, no: false, err: '' }); }); runList(L); }, '#0a84ff') : null,
+        st === 'pause' && ok ? wideBtn(`📁 받은 ${ok}곡 먼저 저장`, () => partList(L)) : null,
+        st === 'pause' ? wideBtn('지우고 그만두기', async () => { L.state = 'pause'; await remove(L); leave(); }, '#5a1f1f') : null,
+        st === 'done' && !L.savedAt && byHand() ? wideBtn('📁 저장하기', () => saveToFiles(L), '#0a84ff') : null,
+        st === 'done' && files ? wideBtn('🎵 폴더 대신 곡마다 따로 저장', each) : null,
+        st === 'done' && bad.length ? wideBtn(`받지 못한 ${bad.length}곡 다시 받기`, () => { const o = Object.assign({}, L, { id: 'list' + Date.now().toString(36), state: 'run', savedAt: 0, bytes: 0, dead: 0, created: Date.now(), songs: bad.map(x => ({ vid: x.vid, title: x.title, artist: x.artist, dur: x.dur, st: 'wait' })) }); runList(o); }) : null,
+        st === 'done' ? wideBtn('닫기', leave, '#0a84ff') : st === 'pause' ? wideBtn('◀ 나중에', leave) : null].filter(Boolean));
+      if (st === 'done' && !files) songFiles(L).then(fs => { const x = fs.map(f => new File([f.blob], f.name, { type: 'audio/mp4' })); if (x.length && navigator.canShare && navigator.canShare({ files: x })) files = x; }).catch(() => {});
+    };
+    const view = { L, close, box };
+    listView = view;
+    document.body.append(box);
+    const loop = () => { if (!open) return; try { paint(); } catch (e) { note({ err: e.message }); } setTimeout(loop, 400); };
+    loop();
+  };
+  // 멈춘 목록에서 받은 곡만 먼저 저장: 받은 곡을 새 목록으로 떼어 내 저장하고, 나머지는 그대로 남겨 둠
+  const partList = async L => {
+    if (going) return toast('멈추는 중 → 잠시 뒤 다시 누르세요');
+    const has = L.songs.filter(s => s.st === 'done'), o = Object.assign({}, L, { id: 'list' + Date.now().toString(36), songs: has, state: 'done', err: '', savedAt: 0 });
+    for (const j of await DB.jobs().catch(() => [])) if (has.some(s => s.job === j.id)) { j.batch = o.id; await save(j); }
+    await save(o); L.songs = L.songs.filter(s => s.st !== 'done'); L.bytes = 0;
+    if (L.songs.length) await save(L); else await remove(L);
+    addHistory(o); showList(o); afterDone();
+  };
+
+  // ----- 목록 화면의 버튼: 곡이 둘 이상 보이는 화면에만, 아래 작은 재생기 바로 위 가운데. 화면을 내리는 동안에는 숨음 -----
+  let pill = null, held = null, moveT = 0;
+  const playerOpen = () => { const e = document.querySelector(RULES.musicPage); if (!e) return false; const r = e.getBoundingClientRect(); return getComputedStyle(e).visibility === 'visible' && r.height > 100 && r.top < innerHeight / 2 && r.bottom > innerHeight / 2; };
+  const findHeld = async () => { held = (await DB.jobs().catch(() => [])).filter(j => j.kind === 'list' && (j.state === 'pause' || (j.state === 'done' && !j.savedAt))).sort((a, b) => b.created - a.created)[0] || null; };
+  const multiTick = async () => {
+    const drop = () => { if (pill) pill.remove(); pill = null; };
+    if (!multiOn()) { drop(); if (going && going.state === 'run') await stopList(going); note({}); return; }
+    if (going || listView || document.getElementById('kw-songs') || document.getElementById('kw-savepick')) return drop();
+    if (tick % 3 === 0) await findHeld();
+    const key = location.href + document.links.length;
+    if (key !== lastSongs.key || tick % 10 === 0) lastSongs = { key, n: new Set(songLinks().map(a => vidOf(a.href))).size };
+    if (!lastSongs.n && tick % 5 === 0) lastSongs.n = fromData('page').length;
+    note({ n: lastSongs.n });
+    if ((lastSongs.n < 2 && !held) || playerOpen()) return drop();
+    if (!pill) {
+      pill = btn('', () => { drop(); if (held) showList(held); else pickSongs().catch(e => { note({ err: e.message }); toast('곡 목록을 읽지 못함: ' + e.message); }); });
+      pill.id = 'kw-multi';
+      pill.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);z-index:90;height:38px;padding:0 16px;border:1px solid rgba(255,255,255,.25);border-radius:19px;background:rgba(40,40,40,.94);color:#fff;font:600 14px -apple-system,sans-serif;white-space:nowrap;box-shadow:0 3px 12px rgba(0,0,0,.5);transition:opacity .15s';
+      document.body.append(pill);
+    }
+    const t = held && held.state === 'done' ? `📁 받은 ${held.songs.length}곡 저장하기` : held ? `▶ 받던 곡 이어받기 ${held.songs.filter(s => s.st === 'done').length}/${held.songs.length}` : '⬇ 여러 곡 받기';
+    if (pill.textContent !== t) pill.textContent = t;
+    const mini = [...document.querySelectorAll(RULES.musicBar)].map(e => (e.closest(RULES.musicPage) ? null : e.getBoundingClientRect())).find(r => r && r.height > 20 && r.top < innerHeight - 10 && r.top > innerHeight / 2);
+    const b = mini ? `${Math.round(innerHeight - mini.top + 10)}px` : 'calc(16px + env(safe-area-inset-bottom))';
+    if (pill.dataset.b !== b) { pill.dataset.b = b; pill.style.bottom = b; }
+  };
+  if (YTM) window.addEventListener('scroll', () => {
+    if (!pill) return;
+    pill.style.opacity = 0; pill.style.pointerEvents = 'none';
+    clearTimeout(moveT); moveT = setTimeout(() => { if (pill) { pill.style.opacity = 1; pill.style.pointerEvents = ''; } }, 450);
+  }, { passive: true });
 
   // ================= 7. 이 페이지의 영상 찾기 =================
   const fromFrames = new Map();        // iframe별 그 안 플레이어가 알려 준 주소 (가장 최근 목록만)
@@ -1495,7 +1875,7 @@
   // 저장: 조각을 한 파일로 묶어 Safari 다운로드로 넘김 → 설정한 다운로드 폴더(기본: 파일 앱 → 다운로드)
   const blobs = new Map();
   const prepare = j => {
-    if (!blobs.has(j.id)) blobs.set(j.id, DB.parts(j.out ? j.id + ':o' : j.id).then(ps => new Blob(ps, { type: mime(j) })));
+    if (!blobs.has(j.id)) blobs.set(j.id, j.kind === 'list' ? zipOf(j) : DB.parts(j.out ? j.id + ':o' : j.id).then(ps => new Blob(ps, { type: mime(j) })));
     return blobs.get(j.id);
   };
   // 저장하는 순간 페이지가 다른 곳으로 넘어가 버렸으면(표시 SAVING이 남아 있음) 저장된 것이 아님
@@ -1521,8 +1901,9 @@
     a.download = fileName(j);
     try { sessionStorage.setItem(SAVING, j.id); setTimeout(() => { if (sessionStorage.getItem(SAVING) === j.id) sessionStorage.removeItem(SAVING); }, 1200); } catch (e) {}
     a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), CLEAN_MS);
+    setTimeout(() => URL.revokeObjectURL(a.href), j.kind === 'list' ? 6 * 36e5 : CLEAN_MS);       // (여러 곡: 폰을 두고 간 사이 Safari가 묻고 기다릴 수 있음)
     j.savedAt = Date.now(); j.saver = 2;
+    if (YTM) gotSong(j.kind === 'list' ? j.songs.filter(s => s.st === 'done').map(s => s.vid) : [j.vid]);
     await save(j);
     toast(auto ? `저장 중: ${fileName(j)} — Safari가 물으면 "다운로드"` : '저장했습니다');
     refresh();
@@ -1762,6 +2143,7 @@
     updateButton();
     if (panel && panel.isConnected) render();
     if (++tick % 10 === 0) afterDone();
+    if (YTM && !ytSave) multiTick().catch(e => note({ err: e.message }));
     if (tick % 3 === 0 && !YT) wakeExpired();
     const st = JSON.stringify({ found: candidates().length, active: running.size, mux: hasConv() });
     if (ROOT.dataset.kwSave !== st) ROOT.dataset.kwSave = st;
@@ -1771,7 +2153,8 @@
   // 페이지를 열면: 설정 읽기 → 정리 → 받던 작업(멈추지 않고 끊긴 것) 이어받기 → 저장 안 한 완료 영상 저장
   ready.then(tidyUp).then(checkSaved).then(() => DB.jobs()).then(js => {
     const run = js.filter(j => j.state === 'run');
-    run.forEach(j => { j.state = j.kind === 'yt' && !(ytSave && ytSave.id === j.id) ? 'pause' : 'queue'; });
+    run.forEach(j => { if (j.kind === 'list' && !j.byPage && (j.lost = (j.lost || 0) + 1) > 1) j.byPage = true;      // 받는 중에 화면이 두 번 닫힘(메모리 부족 등) → 가벼운 방법으로
+      j.state = j.kind === 'list' ? (ytSave && ytSave.list === j.id ? 'run' : 'pause') : j.kind === 'yt' && !(ytSave && ytSave.id === j.id) ? 'pause' : 'queue'; });
     return Promise.all(run.map(save));
   }).then(startNext).then(afterDone).catch(() => {}).then(ytAsked).catch(e => toast('받을 수 없음: ' + e.message));   // (위 정리가 끝난 뒤에 — 새로 만든 작업을 '끊긴 작업'으로 보지 않게)
 })();

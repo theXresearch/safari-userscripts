@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Page
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.24.3
+// @version      2026.12.25.1
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-page.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-page.user.js
@@ -37,7 +37,7 @@
 
   // (document-start 순간에는 <html>이 아직 없을 수 있어 그때그때 찾음)
   const root = () => document.documentElement;
-  const VERSION = '2026.12.24.3';
+  const VERSION = '2026.12.25.1';
   const MUSIC = location.hostname === 'music.youtube.com';   // YouTube Music: 잠금 화면 버튼·다음 곡은 자체 기능이 이미 잘 되어 있어 건드리지 않음
 
   // >>> 공통 코드 yt-rules (tools/shared/yt-rules.js를 고친 뒤 node tools/sync-shared.js)
@@ -46,7 +46,7 @@
   // (이름만 담긴 자료이고 프로그램 코드는 받지 않음. 모양이 이상한 값은 버리고 아래 기본값을 씀)
   const RULES = (() => {
     const base = {
-      v: 2,
+      v: 3,
       player: '#movie_player',
       players: '#movie_player, #shorts-player, .html5-video-player',
       adClass: ['ad-showing', 'ad-interrupting'],
@@ -61,7 +61,11 @@
       musicPage: 'ytmusic-player-page',
       musicNext: 'ytmusic-player-page .next-button, ytmusic-player-bar .next-button',
       musicPromo: 'ytmusic-mealbar-promo-renderer',
-      musicStill: 'ytmusic-you-there-renderer'
+      musicStill: 'ytmusic-you-there-renderer',
+      musicBar: 'ytmusic-player-bar',
+      musicQueue: 'ytmusic-player-queue-item',
+      musicRow: 'ytmusic-responsive-list-item-renderer, ytmusic-two-row-item-renderer',
+      musicArtist: 'a[href*="channel/"], a[href*="browse/UC"]'
     };
     try {
       const got = JSON.parse(localStorage.getItem('krRules')), text = s => typeof s === 'string' && s.length > 0 && s.length < 600;
@@ -144,13 +148,17 @@
   //   · 조종(Y)은 YouTube 기능이 있으면 쓰고, 없어졌거나 듣지 않으면 표준 <video>와 새로고침으로 대신함
   //   · H.264·AAC로 오지 않으면 허용 형식을 한 단계씩 넓혀 다시 시도 (S.level)
   // 조각 자리: [작업ID + ':y', ['v'|'a', 형식, 시작ms, 끝ms]], 형식 머리(init)는 시작 -1. 진행 상황: <html data-kr-cap>
+  // 여러 곡 받기: 목록 화면은 그대로 두고, 그 안의 작은 창(iframe)에서 한 곡씩 받음 → 시킬 일은 창 이름(window.name)에 적혀 옴
+  const FRAME = window.top !== window.self && /^krSave:/.test(window.name);
+  const keepSave = S => { if (FRAME) window.name = 'krSave:' + JSON.stringify(S); else sessionStorage.setItem('krSave', JSON.stringify(S)); };
   const SAVE = (() => {
     try {
-      const s = JSON.parse(sessionStorage.getItem('krSave'));
-      return s && s.id && s.vid && location.href.includes(s.vid) ? s : null;      // 주소 모양이 바뀌어도 영상 ID는 들어 있음
+      const s = JSON.parse(FRAME ? window.name.slice(7) : sessionStorage.getItem('krSave'));
+      return s && s.id && s.vid && (FRAME || location.href.includes(s.vid)) ? s : null;      // 주소 모양이 바뀌어도 영상 ID는 들어 있음
     } catch (e) { return null; }
   })();
-  const capture = S => {
+  let made = 0;                                            // 플레이어가 만든 묶음(SourceBuffer) 수
+  const capture = (S, hop) => {
     const state = { id: S.id, st: 'wait', p: 0, bytes: 0, q: 0, dur: 0, tap: false, msg: '' };
     let off = false;                                       // 받기를 마치고 보통 화면으로 돌아감 → 끼어들기를 모두 멈춤
     const over = () => off || /done|err|url/.test(state.st);
@@ -203,13 +211,14 @@
       if (leavingAt) return;
       if ((S.reloads = (S.reloads || 0) + 1) > 6) return fail('여러 번 다시 열어도 받지 못함 → 이 화면을 캡처해 보내 주세요');
       leavingAt = Date.now(); S.level = level || 0; S.bytes = state.bytes;
-      const go = () => { if (writing && Date.now() - leavingAt < 8000) return setTimeout(go, 200); sessionStorage.setItem('krSave', JSON.stringify(S)); off = true; location.reload(); };
+      const go = () => { if (writing && Date.now() - leavingAt < 8000) return setTimeout(go, 200); keepSave(S); off = true; location.reload(); };
       go();
     };
 
     // ----- 저장 -----
     const YID = S.id + ':y';
     let db = null, noBlob = false, writing = 0;
+    const LOST = /InvalidState|connection|closing|lost/i;
     const open = () => db || (db = new Promise((res, rej) => {
       const r = indexedDB.open('kw-save', 1);
       r.onupgradeneeded = () => { r.result.createObjectStore('jobs', { keyPath: 'id' }); r.result.createObjectStore('parts'); };
@@ -222,9 +231,11 @@
     const put = async (key, bytes) => {
       writing += bytes.length;
       try {
-        if (!noBlob) try { await run('readwrite', s => s.put(new Blob([bytes]), [YID, key])); return; } catch (e) { if (/quota/i.test(e.name)) throw e; noBlob = true; }
-        await run('readwrite', s => s.put(bytes.buffer, [YID, key]));
-      } catch (e) { fail('폰 저장 공간이 부족하거나 쓸 수 없음 → 공간을 비운 뒤 다시 시도'); } finally { writing -= bytes.length; }
+        for (let n = 0; ; n++) try {                       // iPhone은 가끔 저장 공간과의 연결을 끊음 → 다시 연결해 몇 번 더
+          if (!noBlob) try { await run('readwrite', s => s.put(new Blob([bytes]), [YID, key])); return; } catch (e) { if (/quota/i.test(e.name) || LOST.test(e.name + e.message)) throw e; noBlob = true; }
+          return void await run('readwrite', s => s.put(bytes.buffer, [YID, key]));
+        } catch (e) { if (n > 3 || /quota/i.test(e.name)) throw e; seen.db = e.name; db = null; await new Promise(r => setTimeout(r, 200 * (n + 1))); }
+      } catch (e) { fail(/quota/i.test(e.name) ? '폰 저장 공간이 부족함 → 공간을 비운 뒤 다시 시도' : `폰 저장 공간을 쓸 수 없음 (${e.name}) → 새로고침한 뒤 다시 시도`); } finally { writing -= bytes.length; }
     };
 
     // ----- 형식별로 받은 시간대 -----
@@ -444,7 +455,7 @@
     });
     owners.forEach(P => {
       const add = P.addSourceBuffer;
-      P.addSourceBuffer = function (type) { const sb = add.call(this, type); try { watch(sb, type, this); } catch (e) { seen.bad++; } return sb; };
+      P.addSourceBuffer = function (type) { const sb = add.call(this, type); if (off) return sb; made++; try { watch(sb, type, this); } catch (e) { seen.bad++; } return sb; };
     });
     const can = HTMLMediaElement.prototype.canPlayType;
     HTMLMediaElement.prototype.canPlayType = function (t) { return no(t) ? '' : can.call(this, t); };
@@ -455,7 +466,7 @@
     }
 
     // ----- 진행 -----
-    const born = Date.now(), WAIT = window.__krCapWait || 20000;
+    const from = made, born = Date.now(), WAIT = window.__krCapWait || 20000;
     let ready = false, D = 0, qSet = false, voiceSet = false, rounds = 0, lastMove = Date.now(), lastNew = Date.now(), lastHop = 0, lastCount = -1, nudged = 0, awayAt = 0, lastSec = 0, tailAt = 0, blockedAt = 0, lastTry = 0, begun = Date.now();
     const gap = (from, tail = 1300) => {                   // 영상·소리 중 하나라도 비어 있는 첫 자리
       const m = [S.audio ? null : missing(main('v'), from, D, tail), missing(main('a'), from, D, tail)].filter(x => x !== null);
@@ -477,13 +488,14 @@
       if (writing) return;
       const last = f => { const s = spans(f); return s[s.length - 1][1] / 1000; };
       Y.pause();
-      report({ st: 'done', p: 1, v: v ? v.key : '', a: a.key, q: v ? v.h : 0, dur: Math.min(...[v, a].filter(Boolean).map(last)) });
+      report({ st: 'done', p: 1, v: v ? v.key : '', a: a.key, q: v ? v.h : 0, dur: Math.min(...[v, a].filter(Boolean).map(last)), info: about(call('getPlayerResponse')) });
     };
     const LEVEL = { 2160: 'hd2160', 1440: 'hd1440', 1080: 'hd1080', 720: 'hd720', 480: 'large', 360: 'medium', 240: 'small', 144: 'tiny' };
     const step = () => {
       if (over() || !root()) return;
       if (!root().dataset.krCap) report({});               // 시작했음을 web-save에 알림
       if (!ready) return;
+      if (hop && made === from && Date.now() - born < 7500) return;      // 다음 곡으로 막 넘어가는 중 (앞 곡이 아직 남아 있음)
       if (leavingAt) return;
       const p = Y.box(), v = Y.video(), now = Date.now(), I = Y.about(v);
       if (I.dur) expect = I.dur;
@@ -557,6 +569,7 @@
         if (now - Math.max(tailAt, lastFrag) > 3000) finish(V, A);
         return;
       }
+      if (S.audio && hole > D - 3.2 && rounds > 0 && now - lastFrag > 3000) return finish(V, A);      // 소리가 화면보다 조금 먼저 끝나는 곡
       if (writing > 48 << 20 || now < lastHop) return;     // 저장이 밀리면 기다림
       let ahead = t;                                       // 플레이어가 이미 받아 둔 끝
       for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= t + 0.3 && v.buffered.end(i) > t) ahead = v.buffered.end(i);
@@ -570,25 +583,31 @@
         if (held || v.ended) return load(hole > 1 ? hole - 0.5 : 0);
         rounds++; lastHop = now + 1500; return Y.seek(hole);
       }
-      if (next > ahead + 1) { lastHop = now + 700; Y.seek(next - 0.3); }             // 이미 받아 둔 구간은 건너뜀
-      else if (ahead - t > 4 && t < D - 4) { lastHop = now + 250; Y.seek(Math.min(ahead - 1.5, D - 3)); }
-      else if (now - lastMove > 12000) {                   // 새 조각이 오지 않음: 자리를 살짝 옮겨 다시 요청 → 플레이어 새로 시작 → 포기
+      if (now - lastMove > 12000) {                   // 새 조각이 오지 않음: 자리를 살짝 옮겨 다시 요청 → 플레이어 새로 시작 → 포기
         if (reallyHidden()) { lastMove = lastNew = now; return; }   // 화면이 꺼져 있거나 다른 앱 → 돌아오면 계속
         nudged++; lastMove = now;
         if (rounds > 12 || now - lastNew > 60000) return fail('YouTube가 조각을 더 보내지 않음 → 잠시 뒤 다시 시도하면 이어받음');
         if (nudged % 2) { lastHop = now + 1000; Y.seek(Math.max(0, next - 1)); } else load(next);
-      }
+      } else if (next > ahead + 1) { lastHop = now + 700; Y.seek(next - 0.3); }             // 이미 받아 둔 구간은 건너뜀
+      else if (ahead - t > 4 && t < D - 4) { lastHop = now + 250; Y.seek(Math.min(ahead - 1.5, D - 3)); }
     };
     const beat = setInterval(() => { try { step(); } catch (e) { seen.err = e.message; if (Date.now() - lastMove > 60000) fail('받는 중 오류: ' + e.message); } }, 200);
+    // 여러 곡 받기: 페이지를 다시 열지 않고 같은 플레이어에서 다음 곡으로 (빠르고, 데이터를 덜 쓰고, YouTube에 부담을 덜 줌). 듣지 않으면 그 곡의 페이지를 엶
+    if (hop) {
+      const page = () => { off = true; clearInterval(beat); location.replace(`/watch?v=${S.vid}&t=0`); };
+      if (!has('loadVideoById')) page();
+      else { call('loadVideoById', { videoId: S.vid, startSeconds: 0 }); setTimeout(() => { if (!over() && made === from) page(); }, 7000); }
+    }
     // 화면을 누른 순간: iPhone이 자동 재생을 막은 경우(저전력 모드 등) 시작시킴 · 멈춤 명령
-    document.addEventListener('kr-cap-cmd', () => {
+    window.addEventListener('kr-cap-cmd', () => {
       const c = root().dataset.krCapCmd, v = Y.video();
       if (c === 'play' && v) { v.muted = true; call('playVideo'); const r = v.play(); if (r) r.then(() => report({ tap: false }), () => {}); }
       if (c === 'stop' && !over()) { report({ st: 'err', msg: '멈춤' }); Y.pause(); }
     });
     // 보통 화면으로: 보던 자리·평소 화질·소리로 되돌리고 멈춰 둠
-    return () => {
+    return light => {
       off = true; clearInterval(beat);
+      if (light) return;
       delete root().dataset.krCap;
       const want = MUSIC ? 'auto' : localStorage.getItem('krQuality') || 'small', lv = call('getAvailableQualityLevels') || [];
       if (MUSIC) call('setPlaybackQualityRange', 'auto', 'auto');
@@ -597,6 +616,9 @@
       if (has('unMute')) call('unMute'); else if (Y.video()) Y.video().muted = false;
     };
   };
+
+  // 영상 정보에서 곡 정보로 쓸 것만 (음반사가 올린 곡은 설명에 곡·가수·앨범이 정해진 모양으로 적혀 있음)
+  const about = r => { const d = (r && r.videoDetails) || {}, t = d.shortDescription || ''; return { vid: d.videoId || '', title: d.title || '', author: d.author || '', desc: /Auto-generated by YouTube\.\s*$/.test(t) ? t : '' }; };
 
   // ================= 2. 화질 고르기 =================
   // 원하는 화질이 없으면 바로 위 화질(예: 240p 없으면 360p), 그것도 없으면 바로 아래 화질
@@ -618,6 +640,30 @@
   // 받기 전용 화면에서는 아래 시청 기능(watching)을 쓰지 않다가, 받기가 끝나면 새로고침 없이 그 자리에서 보통 화면으로 돌아옴
   // (페이지를 옮기지 않아야 Safari가 아직 저장 중인 파일이 끊기지 않음)
   const watching = () => {
+  // YouTube 화면 부품이 쥐고 있는 자료에서 곡을 읽음 (읽기만 함). 자료의 항목 이름은 'videoId' 하나만 씀: 첫 글 = 제목, 둘째 글 = 가수, 0:00 모양 = 길이
+  // 부품 이름이 바뀌었으면 자료를 가진 모든 부품을 살펴봄
+  const songsIn = (sel, shown) => {
+    const hold = e => { const d = e.data || (e.__data && e.__data.data); return d && typeof d === 'object' ? d : null; };
+    const read = d => {
+      let n = 0; const txt = [], ids = new Set();
+      const walk = (o, depth) => {
+        if (!o || typeof o !== 'object' || depth > 9 || ++n > 1500) return;
+        if (typeof o.videoId === 'string' && /^[\w-]{11}$/.test(o.videoId)) ids.add(o.videoId);
+        if (Array.isArray(o.runs)) return void txt.push(o.runs.map(r => r.text || '').join(''));
+        if (typeof o.simpleText === 'string') return void txt.push(o.simpleText);
+        for (const k in o) if (!/^(menu|thumbnail|trackingParams|accessibility)/.test(k)) walk(o[k], depth + 1);
+      };
+      walk(d, 0);
+      const t = txt.map(x => x.trim()).filter(Boolean), dur = t.find(x => /^\d{1,2}(:\d\d){1,2}$/.test(x)) || '', rest = t.filter(x => x !== dur && !/^\d+$/.test(x));
+      return ids.size && ids.size < 4 && rest[0] ? { vid: [...ids][0], title: rest[0], artist: (rest[1] || '').split(' • ')[0], dur } : null;
+    };
+    const see = e => hold(e) && (!shown || (e.getClientRects().length > 0 && !e.closest(RULES.musicPage)));          // (지난 화면이 숨은 채 남아 있을 수 있음)
+    let es = [...document.querySelectorAll(sel)].filter(see);
+    if (!es.length) es = [...document.querySelectorAll('*')].filter(e => e.localName.includes('-') && see(e));   // (곡이 여럿 든 상자는 read가 거름)
+    const box = new Map(), out = new Map();
+    es.forEach(e => { let s = null; try { s = read(hold(e)); } catch (x) {} if (!s || out.has(s.vid)) return; if (!box.has(e.parentElement)) box.set(e.parentElement, box.size); out.set(s.vid, Object.assign(s, { g: box.get(e.parentElement) })); });
+    return [...out.values()].slice(0, 500);
+  };
   document.addEventListener('kr-cmd', () => {
     const p = player(), v = document.querySelector('video');
     try {
@@ -640,12 +686,14 @@
             if (/mp4a/.test(f.mimeType)) snd = Math.max(snd, n);
             else if (/avc1/.test(f.mimeType)) { const h = parseInt(f.qualityLabel) || f.height; if (h) by[h] = Math.max(by[h] || 0, n); }
           });
-          const desc = d.shortDescription || '', song = songs[d.videoId], cat = (((r.microformat || {}).playerMicroformatRenderer) || {}).category || '';
-          root().dataset.krInfo = JSON.stringify({ vid: d.videoId, title: d.title, dur: +d.lengthSeconds || 0, live: !!d.isLive, by, snd, author: d.author || '',
-            desc: /Auto-generated by YouTube\.\s*$/.test(desc) ? desc : '', song: song && !song.many ? song : null,
+          const song = songs[d.videoId], cat = (((r.microformat || {}).playerMicroformatRenderer) || {}).category || '';
+          root().dataset.krInfo = JSON.stringify({ ...about(r), dur: +d.lengthSeconds || 0, live: !!d.isLive, by, snd, song: song && !song.many ? song : null,
             music: !!song || cat === 'Music' || /( - Topic|VEVO)$/.test(d.author || '') || location.hostname.startsWith('music.') });
           break;
         }
+        case 'songs':       // 여러 곡 받기: 재생 대기열, 또는 화면의 링크에서 곡을 읽지 못했을 때
+          root().dataset.krSongs = JSON.stringify(root().dataset.krArg === 'queue' ? songsIn(RULES.musicQueue) : songsIn(RULES.musicRow, true));
+          break;
         case 'quality': {   // 화질 버튼을 누른 순간에만
           const want = localStorage.getItem('krQuality') || 'small';
           const levels = p && p.getAvailableQualityLevels ? p.getAvailableQualityLevels() : [];
@@ -839,5 +887,12 @@
     } catch (e) {}
   }, 500);
   };
-  if (SAVE) { const end = capture(SAVE); document.addEventListener('kr-save-end', () => { end(); watching(); }, { once: true }); } else watching();
+  if (FRAME && SAVE) {
+    let end = capture(SAVE);
+    window.addEventListener('kr-cap-next', () => {
+      let S = null; try { S = JSON.parse(root().dataset.krNext); } catch (e) {}
+      if (!S || !S.vid) return;
+      end(true); delete root().dataset.krCap; keepSave(S); end = capture(S, true);
+    });
+  } else if (SAVE) { const end = capture(SAVE); document.addEventListener('kr-save-end', () => { end(); watching(); }, { once: true }); } else watching();
 })();

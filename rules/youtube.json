@@ -1,5 +1,5 @@
 {
-  "v": 2,
+  "v": 3,
   "player": "#movie_player",
   "players": "#movie_player, #shorts-player, .html5-video-player",
   "adClass": [
@@ -27,5 +27,9 @@
   "musicPage": "ytmusic-player-page",
   "musicNext": "ytmusic-player-page .next-button, ytmusic-player-bar .next-button",
   "musicPromo": "ytmusic-mealbar-promo-renderer",
-  "musicStill": "ytmusic-you-there-renderer"
+  "musicStill": "ytmusic-you-there-renderer",
+  "musicBar": "ytmusic-player-bar",
+  "musicQueue": "ytmusic-player-queue-item",
+  "musicRow": "ytmusic-responsive-list-item-renderer, ytmusic-two-row-item-renderer",
+  "musicArtist": "a[href*=\"channel/\"], a[href*=\"browse/UC\"]"
 }

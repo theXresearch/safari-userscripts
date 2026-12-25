@@ -35,6 +35,7 @@ window.__mock = function (O) {
     el.disableRemotePlayback = true;
     const opened = new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
     el.src = URL.createObjectURL(ms); await opened;
+    if (O.durs && O.durs[cur]) O.dur = O.durs[cur];
     const dur = isAd ? 6 : O.dur, sbs = {};
     for (const k of ['v', 'a']) sbs[k] = ms.addSourceBuffer(types[k]);
     ms.duration = dur;
@@ -44,7 +45,7 @@ window.__mock = function (O) {
       const upd = () => new Promise(r => { if (!sb.updating) return r(); sb.addEventListener('updateend', r, { once: true }); });
       const push = async bytes => { for (let i = 0; i < bytes.length && g === gen;) { const n = Math.min(bytes.length - i, 20000 + Math.floor(Math.random() * 90000)); await upd(); try { sb.appendBuffer(bytes.slice(i, i + n)); log.appends++; } catch (e) { if (e.name === 'QuotaExceededError') { log.quota++; await new Promise(r => setTimeout(r, 30)); const t = el.currentTime; if (t > 12) { await upd(); sb.remove(0, t - 10); } continue; } if (g === gen) throw e; return; } await upd(); i += n; } };
       while (g === gen && !stop) {
-        const name = isAd ? (k === 'v' ? 'ad.mp4' : 'ada.mp4') : O.short ? (k === 'v' ? 's1080.mp4' : 'sorig.mp4') : O.fmt === 'webm' ? k + '.webm' : O.fmt === 'enc' && k === 'v' ? 'enc.mp4' : O.fmt === 'av1' && k === 'v' ? 'av1.mp4' : k === 'a' ? (/dub/.test(track.id) ? 'dub.mp4' : 'orig.mp4') : LV[q] + '.mp4', f = await get(name), t = el.currentTime;
+        const name = isAd ? (k === 'v' ? 'ad.mp4' : 'ada.mp4') : O.sounds && k === 'a' && O.sounds[cur] ? O.sounds[cur] : O.short ? (k === 'v' ? 's1080.mp4' : 'sorig.mp4') : O.fmt === 'webm' ? k + '.webm' : O.fmt === 'enc' && k === 'v' ? 'enc.mp4' : O.fmt === 'av1' && k === 'v' ? 'av1.mp4' : k === 'a' ? (/dub/.test(track.id) ? 'dub.mp4' : 'orig.mp4') : LV[q] + '.mp4', f = await get(name), t = el.currentTime;
         if (k === 'a' && last && last !== name) { sb.abort(); await upd(); sb.remove(0, dur); await upd(); pos = null; }
         const inBuf = x => { for (let i = 0; i < sb.buffered.length; i++) if (sb.buffered.start(i) <= x + 0.3 && sb.buffered.end(i) > x) return sb.buffered.end(i); return 0; };
         const end = t > dur - 0.3 ? dur : inBuf(t);
@@ -67,7 +68,7 @@ window.__mock = function (O) {
   Object.assign(pl, { getPlayerResponse: pr, getVideoData: () => ({ video_id: cur, title: O.title, author: O.author || '채널' }), getCurrentTime: () => el.currentTime, getDuration: () => (ad ? 6 : O.dur),
     getAvailableQualityLevels: () => (O.short ? ['hd1080'] : ['hd1080', 'hd720', 'medium', 'auto']), getPlaybackQuality: () => q, isMuted: () => el.muted, mute: () => { el.muted = true; }, unMute: () => { el.muted = false; },
     setPlaybackQualityRange: x => { log.sets.push(x); pinned = true; setTimeout(() => { if (LV[x]) q = x; }, 400); }, seekTo: t => { log.seeks++; el.currentTime = t; }, playVideo: () => { el.play().catch(() => {}); }, pauseVideo: () => el.pause(),
-    loadVideoById: o => { log.reloads = (log.reloads || 0) + 1; cur = o.videoId; start(o.startSeconds || 0); el.play().catch(() => {}); },
+    loadVideoById: o => { log.reloads = (log.reloads || 0) + 1; cur = o.videoId; if (O.titles) { O.title = O.titles[cur] || O.title; O.bad = (O.bads || {})[cur]; O.desc = (O.descs || {})[cur] || ''; } start(o.startSeconds || 0); el.play().catch(() => {}); },
     getAvailableAudioTracks: () => (O.dub ? [{ id: 'ko.dub' }, { id: 'en.orig', isOriginalTrack: true }] : [track]), getAudioTrack: () => track, setAudioTrack: t => { track = t; log.sets.push('audio ' + t.id); } });
   if (O.noapi) Object.keys(pl).forEach(k => { if (typeof pl[k] === 'function') delete pl[k]; });        // YouTube가 조종 기능을 모두 없앤 경우
   if (O.noop) ['seekTo', 'loadVideoById', 'setPlaybackQualityRange'].forEach(k => { pl[k] = () => { log.noop = (log.noop || 0) + 1; }; });   // 있지만 듣지 않는 경우
