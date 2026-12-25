@@ -1905,7 +1905,7 @@
     j.savedAt = Date.now(); j.saver = 2;
     if (YTM) gotSong(j.kind === 'list' ? j.songs.filter(s => s.st === 'done').map(s => s.vid) : [j.vid]);
     await save(j);
-    toast(auto ? `저장 중: ${fileName(j)} — Safari가 물으면 "다운로드"` : '저장했습니다');
+    if (!(listView && listView.L.id === j.id)) toast(auto ? `저장 중: ${fileName(j)} — Safari가 물으면 "다운로드"` : '저장했습니다');
     refresh();
   };
   const share = async j => {
