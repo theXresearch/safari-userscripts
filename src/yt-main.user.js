@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Main
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.25.1
+// @version      2026.12.26.1
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.user.js
@@ -99,9 +99,9 @@
   const loadJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
 
   // ================= 설정 (⚙ 버튼으로 켜고 끔, yt-page도 같은 값을 읽음) =================
-  const VERSION = '2026.12.25.1';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
+  const VERSION = '2026.12.26.1';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
   const SET = Object.assign({ prune: true, origAudio: true, sb: true, chanSpeed: true, fresh: true, rest: true, tidy: true, endCards: true,
-    shortsNormal: false, swipeBack: true, capLang: '', sbCats: SB_ALL.filter(c => c[2]).map(c => c[0]) }, MUSIC ? { rest: false, multi: true } : {}, loadJson('krSet', {}));
+    shortsNormal: false, swipeBack: true, unstick: true, capLang: '', sbCats: SB_ALL.filter(c => c[2]).map(c => c[0]) }, MUSIC ? { rest: false, multi: true } : {}, loadJson('krSet', {}));
   const saveSet = () => localStorage.setItem('krSet', JSON.stringify(SET));
   const applySet = () => {   // CSS로 처리하는 항목은 <html> 표시로 켜고 끔
     if (MUSIC) return;
@@ -1061,23 +1061,37 @@
   // 아래 목록을 화면 전체로 보게 함. 화면 위치만 옮기므로 재생·소리는 그대로 계속됨.
   // (영상 밑 필터 칩 줄은 chipSize가 숨김) Shorts·가로 전체화면에서는 동작하지 않음.
   const unstick = MUSIC ? () => {} : (() => {
-    let boxes = [], scroller = null;
+    let boxes = [], scroller = null, lifted = 0;
+    // 페이지 전체를 스크롤하는 상자만 인정 (상단 바 높이 안에서 시작해 화면 대부분을 덮고 보이는 것). 설명·댓글·설정 창처럼
+    // 스크롤되는 다른 창의 스크롤 양으로 영상을 올리면, 페이지는 그대로인데 영상만 밀려 빈 칸이 남음
+    const isPage = e => {
+      if (!e.isConnected || e.closest('[id^="kr-"],[id^="kw-"]')) return false;
+      const r = e.getBoundingClientRect();
+      return r.top <= 60 && r.height >= innerHeight * 0.8 && getComputedStyle(e).visibility !== 'hidden';
+    };
     // 스크롤 양: 페이지 전체가 스크롤되는 경우와, YouTube가 화면 크기의 상자 안에서 스크롤하는 경우(로그인 화면 등에서 확인) 모두
     const scrollTop = () => Math.max(window.scrollY || 0, (document.scrollingElement || {}).scrollTop || 0,
-      scroller && scroller.isConnected ? scroller.scrollTop : 0);
-    const clear = () => { boxes.forEach(b => b.style.removeProperty('transform')); boxes = []; };
+      scroller && isPage(scroller) ? scroller.scrollTop : 0);
+    // 고정 상자는 margin으로 올림: transform은 Safari가 영상을 따로 겹쳐 그려 일부가 안 그려질 수 있음 (sticky는 margin이 목록까지 밀어 transform)
+    const put = (b, y) => {
+      const k = getComputedStyle(b).position === 'fixed' ? 'margin-top' : 'transform';
+      if (y > 0) b.style.setProperty(k, k === 'transform' ? `translateY(${-y}px)` : `${-y}px`, 'important'); else reset(b);
+    };
+    const reset = b => { b.style.removeProperty('transform'); b.style.removeProperty('margin-top'); };
+    const clear = () => { boxes.forEach(reset); boxes = []; lifted = 0; };
     const apply = () => {
       const y = scrollTop();
-      boxes.forEach(b => { if (y > 0) b.style.setProperty('transform', `translateY(${-y}px)`, 'important'); else b.style.removeProperty('transform'); });
+      lifted = boxes.length ? Math.round(y) : 0;
+      boxes.forEach(b => put(b, y));
     };
     // 플레이어를 감싼 '고정된' 상자 찾기 (클래스 이름 대신 실제 스타일로 판단. Safari는 sticky를 -webkit-sticky로 알려 주기도 함)
     const isFixed = e => { const pos = getComputedStyle(e).position || ''; return pos === 'fixed' || pos.includes('sticky'); };
     const find = () => {
       const p = document.querySelector('#movie_player');
-      if (!vidId() || isShorts() || pseudoFs.video() || landscape.matches || !p) return clear();
+      if (!SET.unstick || !vidId() || isShorts() || pseudoFs.video() || landscape.matches || !p) return clear();
       const found = [];
       for (let e = p; e && e !== document.body; e = e.parentElement) if (isFixed(e)) found.push(e);
-      boxes.filter(b => !found.includes(b)).forEach(b => b.style.removeProperty('transform'));
+      boxes.filter(b => !found.includes(b)).forEach(reset);
       boxes = found;
       apply();
     };
@@ -1087,7 +1101,7 @@
     // 어느 상자가 스크롤되든 받기 위해 문서 전체에서 '잡아서' 들음 (스크롤 신호는 위로 전달되지 않으므로)
     document.addEventListener('scroll', e => {
       const t = e.target;
-      if (t && t.nodeType === 1 && t.clientHeight > innerHeight * 0.5 && t.scrollTop > 0) scroller = t;   // 세로로 큰 상자만 (가로로 넘기는 칩 줄 제외)
+      if (t && t.nodeType === 1 && t.scrollTop > 0 && isPage(t)) scroller = t;
       if (raf) return;
       raf = requestAnimationFrame(() => {
         raf = 0;
@@ -1095,6 +1109,7 @@
         if (Date.now() - lastFind > 300) findNow(); else { apply(); later = setTimeout(findNow, 320); }
       });
     }, { capture: true, passive: true });
+    find.lifted = () => lifted;
     return find;
   })();
 
@@ -1390,7 +1405,8 @@
     ['tidy', '좋아요·댓글·채널 로고 숨김', '', true],
     ['endCards', '영상 위 추천·정보 카드 숨김', ''],
     ['shortsNormal', 'Shorts를 일반 화면으로 열기', '속도·진행 막대·스폰서 건너뛰기를 Shorts에서도'],
-    ['swipeBack', '영상을 아래로 내려 이전 화면으로', 'YouTube 앱처럼 영상을 손가락으로 끌어내리면 보던 목록으로']
+    ['swipeBack', '영상을 아래로 내려 이전 화면으로', 'YouTube 앱처럼 영상을 손가락으로 끌어내리면 보던 목록으로'],
+    ['unstick', '내리면 영상도 위로', '아래 목록을 화면 전체로 봄. 검은 화면이 영상을 가리면 이것을 끄세요']
   ].filter(([k]) => (MUSIC ? /^(prune|sb|multi|rest)$/.test(k) : k !== 'multi'));
   // ----- 작동 상태 (⚙ 아래쪽): 보이지 않게 동작하는 기능이 실제로 되고 있는지 표시 -----
   // 문제가 생기면 이 화면 스크린샷 한 장으로 원인을 알 수 있게
@@ -1431,6 +1447,8 @@
     if (need.length) L.push(miss.length ? [warn, `화면 구조 바뀜: ${miss.join(', ')}을(를) 못 찾음`] : [ok, '화면 구조 정상']);
     const cost = perf.last !== null ? perf.last : perf.ms / Math.max(1, (Date.now() - perf.from) / 1000);
     L.push([cost > 50 ? warn : ok, `이 스크립트가 쓰는 시간: 1초당 ${cost.toFixed(1)}ms · 화면 요소 ${document.getElementsByTagName('*').length.toLocaleString()}개`]);
+    const vr = !MUSIC && id && !isShorts() && activeVideo() && activeVideo().getBoundingClientRect();
+    if (vr) L.push([no, `화면 ${innerWidth}×${innerHeight} · 영상 ${Math.round(vr.top)}~${Math.round(vr.bottom)} · 올림 ${unstick.lifted()}`]);
     L.push([no, `버전 ${VERSION}`]);
     return L;
   };
