@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Main
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.26.1
+// @version      2026.12.26.2
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-main.user.js
@@ -40,6 +40,11 @@
     const s = JSON.parse(sessionStorage.getItem('krSave'));
     if (s && s.vid && location.href.includes(s.vid)) return document.addEventListener('kr-save-end', () => run(), { once: true });
   } catch (e) {}
+
+  // 같은 스크립트가 두 벌 설치돼 있으면(업데이트 때 예전 파일이 남은 경우) 하나만 실행.
+  // 둘 다 돌면 가로 전체화면에서 서로 영상을 옮기다가 플레이어 밖에 남겨, 위쪽만 보이고 아래는 검은 화면이 됨
+  if (document.documentElement.dataset.krMain) { document.documentElement.dataset.krTwice = '1'; return; }
+  document.documentElement.dataset.krMain = '1';
 
   // >>> 공통 코드 yt-rules (tools/shared/yt-rules.js를 고친 뒤 node tools/sync-shared.js)
   // YouTube가 바꿀 수 있는 이름(화면 요소·자료 항목)을 모두 여기 모음. 이름이 바뀌면 GitHub의 rules/youtube.json만 고치면
@@ -99,7 +104,7 @@
   const loadJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
 
   // ================= 설정 (⚙ 버튼으로 켜고 끔, yt-page도 같은 값을 읽음) =================
-  const VERSION = '2026.12.26.1';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
+  const VERSION = '2026.12.26.2';   // 위 @version과 같게 (⚙ 작동 상태에 표시)
   const SET = Object.assign({ prune: true, origAudio: true, sb: true, chanSpeed: true, fresh: true, rest: true, tidy: true, endCards: true,
     shortsNormal: false, swipeBack: true, unstick: true, capLang: '', sbCats: SB_ALL.filter(c => c[2]).map(c => c[0]) }, MUSIC ? { rest: false, multi: true } : {}, loadJson('krSet', {}));
   const saveSet = () => localStorage.setItem('krSet', JSON.stringify(SET));
@@ -1005,6 +1010,27 @@
   };
   landscape.addEventListener('change', () => updateFs(pseudoFs.video() || document.querySelector('video')));
 
+  // 전체화면이 아닌데 영상이 플레이어 밖에 있으면 안으로 되돌림. 원래 자리가 없어졌거나(YouTube가 플레이어를 새로 만듦)
+  // 다른 스크립트가 바깥에 남겨도, '지금 상태'만 보고 바로잡으므로 원인과 관계없이 복구됨
+  let fsLast = null;
+  const homeVideo = () => {
+    if (MUSIC) return;
+    const now = pseudoFs.video();
+    if (now) { fsLast = now; return; }
+    const box = document.querySelector('#movie_player .html5-video-container') || document.querySelector('#movie_player');
+    if (!box) return;
+    const lost = [...document.querySelectorAll('body > video.html5-main-video:not(.kr-fs)')];
+    if (fsLast && !fsLast.isConnected && !lost.length) lost.push(fsLast);
+    fsLast = null;
+    lost.forEach(v => {
+      if (box.querySelector('video')) { v.pause(); v.remove(); return; }   // YouTube가 이미 새 영상을 넣었으면 옛것은 치움
+      const was = !v.paused;
+      box.appendChild(v);
+      if (was) setTimeout(() => { if (v.paused) cmd('play', v); }, 400);
+    });
+  };
+  window.addEventListener('resize', () => setTimeout(homeVideo, 60));   // 화면을 돌린 직후 (그 밖에는 1초마다 확인)
+
   // ----- 전체화면 조작 막대: 10초 뒤로 · 재생/일시정지 · 10초 앞으로 · 위치 막대 · 현재/전체 시간 -----
   // 영상을 한 번 탭하면 4초 동안 보임. 이동은 YouTube 자체 이동 기능으로만 (영상 직접 이동은 멈춤 원인)
   const ytTime = () => [+html.dataset.krT || 0, +html.dataset.krD || 0];
@@ -1274,6 +1300,7 @@
 
   every(1000, () => {
     ensureCss();
+    homeVideo();
     const active = activeVideo();
     const ad = isAd();
     trackBreak(active, ad);
@@ -1449,6 +1476,7 @@
     L.push([cost > 50 ? warn : ok, `이 스크립트가 쓰는 시간: 1초당 ${cost.toFixed(1)}ms · 화면 요소 ${document.getElementsByTagName('*').length.toLocaleString()}개`]);
     const vr = !MUSIC && id && !isShorts() && activeVideo() && activeVideo().getBoundingClientRect();
     if (vr) L.push([no, `화면 ${innerWidth}×${innerHeight} · 영상 ${Math.round(vr.top)}~${Math.round(vr.bottom)} · 올림 ${unstick.lifted()}`]);
+    if (html.dataset.krTwice) L.push([warn, 'YT Main 파일이 두 개 설치됨 — Userscripts 폴더에서 하나를 지우세요']);
     L.push([no, `버전 ${VERSION}`]);
     return L;
   };
