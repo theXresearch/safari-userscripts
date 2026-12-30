@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YT Page
 // @namespace    https://github.com/theXresearch/safari-userscripts
-// @version      2026.12.29.1
+// @version      2026.12.30.1
 // @author       theXresearch
 // @updateURL    https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-page.meta.js
 // @downloadURL  https://raw.githubusercontent.com/theXresearch/safari-userscripts/main/src/yt-page.user.js
@@ -37,7 +37,7 @@
 
   // (document-start 순간에는 <html>이 아직 없을 수 있어 그때그때 찾음)
   const root = () => document.documentElement;
-  const VERSION = '2026.12.29.1';
+  const VERSION = '2026.12.30.1';
   const MUSIC = location.hostname === 'music.youtube.com';   // YouTube Music: 잠금 화면 버튼·다음 곡은 자체 기능이 이미 잘 되어 있어 건드리지 않음
 
   // >>> 공통 코드 yt-rules (tools/shared/yt-rules.js를 고친 뒤 node tools/sync-shared.js)
@@ -46,7 +46,7 @@
   // (이름만 담긴 자료이고 프로그램 코드는 받지 않음. 모양이 이상한 값은 버리고 아래 기본값을 씀)
   const RULES = (() => {
     const base = {
-      v: 4,
+      v: 5,
       player: '#movie_player',
       players: '#movie_player, #shorts-player, .html5-video-player',
       adClass: ['ad-showing', 'ad-interrupting'],
@@ -66,9 +66,7 @@
       musicQueue: 'ytmusic-player-queue-item',
       musicRow: 'ytmusic-responsive-list-item-renderer, ytmusic-two-row-item-renderer',
       musicArtist: 'a[href*="channel/"], a[href*="browse/UC"]',
-      subscribe: 'yt-subscribe-button-view-model, ytm-subscribe-button-renderer',
-      noChannel: ['REMOVE', 'BLOCK', 'BLOCK_CHANNEL'],
-      noVideo: ['NOT_INTERESTED']
+      shortsMenu: '.reel-player-overlay-top-bar button, button[aria-label="추가 작업"], button[aria-label="작업 더보기"], button[aria-label="More actions"]'
     };
     try {
       const got = JSON.parse(localStorage.getItem('krRules')), text = s => typeof s === 'string' && s.length > 0 && s.length < 600;
@@ -673,7 +671,6 @@
       switch (root().dataset.krCmd) {
         case 'play':   play(); break;
         case 'pause':  pause(); break;
-        case 'nope':   { const id = root().dataset.krArg; nope(JSON.parse(id)).catch(() => 'fail').then(x => { root().dataset.krNoped = x; document.dispatchEvent(new Event('kr-noped')); }); break; }
         case 'next':   { const n = MUSIC && document.querySelector(RULES.musicNext); if (n) n.click(); else if (p && p.nextVideo) p.nextVideo(); break; }
         // 위치 이동은 반드시 YouTube 자체 기능으로 (영상에 직접 이동시키면 YouTube가 새 구간을 못 불러와 멈춤)
         case 'seek':   if (p && p.seekTo) p.seekTo(+root().dataset.krArg, true); break;
@@ -776,70 +773,6 @@
     const im = ((a.image || {}).sources || []).slice(-1)[0];
     songs[vid] = list.length > 1 ? { many: true } : { title: a.title, artist: a.subtitle, album: (a.secondarySubtitle || {}).content || '', art: (im && im.url) || '' };
   };
-  // ================= 4-3. 채널 안 보기: 채널 주소와 YouTube의 '채널 추천 안함'·'관심 없음' 신호 =================
-  // YouTube가 준 목록 자료를 읽어, 영상마다 채널과 ⋮ 메뉴에 들어 있는 신호(feedbackToken)를 짝지어 둠 (로그인했을 때만 들어 있음)
-  // 상자 이름은 쓰지 않음: '영상 하나 + 신호'가 처음으로 함께 들어 있는 가장 작은 묶음을 그 영상의 것으로 봄 → 화면 틀이 바뀌어도 읽힘
-  const handles = {}, signals = { v: {}, c: {} };   // handles: UC… → @이름, signals: 영상/채널 → { v: 관심 없음, c: 채널 추천 안함 }
-  const noteChannels = o => {
-    const NONE = { v: [], c: [], t: null, i: [], raw: null };
-    const walk = (x, d) => {
-      if (!x || typeof x !== 'object' || d > 70) return NONE;
-      const r = { v: [], c: [], t: null, i: [], raw: null }, add = (l, y) => { if (!l.includes(y) && l.length < 3) l.push(y); };
-      if (typeof x.videoId === 'string') add(r.v, x.videoId);
-      if (typeof x.contentId === 'string' && /^[\w-]{11}$/.test(x.contentId)) add(r.v, x.contentId);
-      if (typeof x.browseId === 'string' && x.browseId.startsWith('UC')) {
-        add(r.c, x.browseId);
-        const m = /^\/(@[^/?]+)/.exec(x.canonicalBaseUrl || ''); if (m) handles[x.browseId] = m[1];
-      }
-      ['iconType', 'imageName'].forEach(k => { if (typeof x[k] === 'string') add(r.i, x[k]); });
-      for (const k in x) {
-        if (k === 'feedbackEndpoint') { if (x[k] && typeof x[k].feedbackToken === 'string') r.raw = x[k].feedbackToken; continue; }   // (안쪽은 '실행 취소' 등 다른 신호라 보지 않음)
-        if (!x[k] || typeof x[k] !== 'object') continue;
-        const q = walk(x[k], d + 1);
-        q.v.forEach(y => add(r.v, y)); q.c.forEach(y => add(r.c, y)); q.i.forEach(y => add(r.i, y));
-        if (q.raw) r.raw = q.raw;
-        if (q.t) r.t = Object.assign(r.t || {}, q.t);
-      }
-      if (r.raw && r.i.length) {                      // 메뉴 한 줄: 그림 이름으로 어느 신호인지 구분 (글자는 언어마다 달라 쓰지 않음)
-        const kind = r.i.some(y => RULES.noChannel.includes(y)) ? 'c' : r.i.some(y => RULES.noVideo.includes(y)) ? 'v' : '';
-        if (kind) r.t = Object.assign(r.t || {}, { [kind]: r.raw });
-        r.raw = null; r.i = [];
-      }
-      if (r.t && r.v.length) {
-        if (r.v.length === 1) signals.v[r.v[0]] = Object.assign(signals.v[r.v[0]] || {}, r.t);
-        if (r.c.length === 1 && r.t.c) signals.c[r.c[0]] = { c: r.t.c };
-        if (r.v.length > 1 || r.c.length) r.t = null;
-      }
-      return r;
-    };
-    try { walk(o, 0); } catch (e) {}
-    [signals.v, signals.c, handles].forEach(m => { const k = Object.keys(m); if (k.length > 2000) k.slice(0, k.length - 1500).forEach(x => delete m[x]); });
-  };
-  // 지금 보는 영상의 채널 → <html data-kr-who> (플레이어가 가진 영상 정보에서)
-  const publishWho = p => {
-    const r = p.getPlayerResponse && p.getPlayerResponse(), d = r && r.videoDetails;
-    if (!d || !d.videoId) return;
-    const mf = (r.microformat || {}).playerMicroformatRenderer || {}, m = /\/(@[^/?]+)/.exec(mf.ownerProfileUrl || '');
-    const who = JSON.stringify({ vid: d.videoId, c: d.channelId || '', n: d.author || '', h: handles[d.channelId] || (m && m[1]) || '' });
-    if (root().dataset.krWho !== who) root().dataset.krWho = who;
-  };
-  // YouTube의 ⋮ 메뉴를 누른 것과 같은 신호를 보냄. 결과: data-kr-noped = ok(받아들임) | none(이 영상에는 신호가 없음·로그인 안 함) | fail
-  const cookie = n => (document.cookie.match(new RegExp('(?:^|; )' + n + '=([^;]+)')) || [])[1];
-  const nope = async ({ k, vid, c }) => {
-    const t = (signals.v[vid] || {})[k] || (k === 'c' && (signals.c[c] || {}).c), cfg = n => { try { return window.ytcfg.get(n); } catch (e) { return undefined; } };
-    if (!t || !cfg('INNERTUBE_CONTEXT')) return 'none';
-    const H = { 'Content-Type': 'application/json', 'X-Goog-AuthUser': String(cfg('SESSION_INDEX') || 0), 'X-Origin': location.origin };
-    const sid = cookie('SAPISID') || cookie('__Secure-3PAPISID');
-    if (sid) {
-      const ts = Math.floor(Date.now() / 1000), sum = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(`${ts} ${sid} ${location.origin}`));
-      H.Authorization = `SAPISIDHASH ${ts}_${[...new Uint8Array(sum)].map(b => b.toString(16).padStart(2, '0')).join('')}`;
-    }
-    if (cfg('DELEGATED_SESSION_ID')) H['X-Goog-PageId'] = cfg('DELEGATED_SESSION_ID');
-    const r = await origFetch.call(window, '/youtubei/v1/feedback?prettyPrint=false', { method: 'POST', credentials: 'include', headers: H,
-      body: JSON.stringify({ context: cfg('INNERTUBE_CONTEXT'), feedbackTokens: [t], isFeedbackTokenUnencrypted: false, shouldMerge: false }) });
-    const j = r.ok ? await r.json() : {};
-    return (j.feedbackResponses || []).some(x => x.isProcessed) ? 'ok' : 'fail';
-  };
   const publishDates = () => {
     if (!datesDirty) return;
     datesDirty = false;
@@ -852,7 +785,7 @@
   const readInitial = !MUSIC && setInterval(() => {
     try {
       const d = window.ytInitialData;
-      if (d) { const o = typeof d === 'string' ? JSON.parse(d) : d; collectDates(o); noteChannels(o); noteSong(o); publishDates(); clearInterval(readInitial); }
+      if (d) { const o = typeof d === 'string' ? JSON.parse(d) : d; collectDates(o); noteSong(o); publishDates(); clearInterval(readInitial); }
     } catch (e) {}
     if (++initTries > 20) clearInterval(readInitial);
   }, 500);
@@ -862,8 +795,8 @@
     const p = origFetch.apply(this, args);
     try {
       const url = String(args[0] && args[0].url || args[0] || '');
-      if (/\/youtubei\/v1\/(next|browse|search|reel\/)/.test(url)) {
-        p.then(r => r.clone().json()).then(j => { collectDates(j); noteChannels(j); noteSong(j); publishDates(); }).catch(() => {});
+      if (/\/youtubei\/v1\/(next|browse|search)/.test(url)) {
+        p.then(r => r.clone().json()).then(j => { collectDates(j); noteSong(j); publishDates(); }).catch(() => {});
       }
     } catch (e) {}
     return p;
@@ -948,7 +881,6 @@
       // yt-main 채널별 속도용: 채널 이름과 '어느 영상의 채널인지'를 항상 함께 알림 (영상이 바뀌었는데 앞 채널이 남지 않게)
       const vd = (p.getVideoData && p.getVideoData()) || {}, ch = vd.author || '', vid = vd.video_id || '';
       if (vid && (root().dataset.krVid !== vid || root().dataset.krChan !== ch)) { root().dataset.krChan = ch; root().dataset.krVid = vid; }
-      if (!MUSIC) publishWho(p);
       if (vid && vid !== st.vid) { st.vid = vid; st.skips = 0; }
       if (!MUSIC && tick % 2 === 0 && !document.hidden) { fixAudio(p, v); fixCaptions(p); }   // 1초마다, 화면이 보일 때만
       const stat = JSON.stringify(st);
