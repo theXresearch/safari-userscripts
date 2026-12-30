@@ -1,5 +1,5 @@
 {
-  "v": 3,
+  "v": 4,
   "player": "#movie_player",
   "players": "#movie_player, #shorts-player, .html5-video-player",
   "adClass": [
@@ -31,5 +31,14 @@
   "musicBar": "ytmusic-player-bar",
   "musicQueue": "ytmusic-player-queue-item",
   "musicRow": "ytmusic-responsive-list-item-renderer, ytmusic-two-row-item-renderer",
-  "musicArtist": "a[href*=\"channel/\"], a[href*=\"browse/UC\"]"
+  "musicArtist": "a[href*=\"channel/\"], a[href*=\"browse/UC\"]",
+  "subscribe": "yt-subscribe-button-view-model, ytm-subscribe-button-renderer",
+  "noChannel": [
+    "REMOVE",
+    "BLOCK",
+    "BLOCK_CHANNEL"
+  ],
+  "noVideo": [
+    "NOT_INTERESTED"
+  ]
 }

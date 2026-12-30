@@ -27,6 +27,6 @@ const VID='abcdefghijk', prefix=crypto.createHash('sha256').update(VID).digest('
  await p.evaluate(()=>setT(12)); await p.waitForTimeout(100);
  await p.evaluate(()=>setT(25)); await p.waitForTimeout(100);
  console.log('player log:', await p.evaluate(()=>log.join(' | ')), '| quality list:', await p.evaluate(()=>document.documentElement.dataset.krQList));
- console.log('marks on progress bar:', await p.evaluate(()=>{const b=document.getElementById('kr-prog');return b?b.lastChild.children.length-1:'no bar'}));
+ console.log('marks on progress bar:', await p.evaluate(()=>{const b=document.getElementById('kr-prog');return b?+b.dataset.t.split(' ').pop():'no bar'}));
  console.log('errors:', errs);
  await b.close();})();
